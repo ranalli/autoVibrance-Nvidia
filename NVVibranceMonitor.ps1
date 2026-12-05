@@ -284,11 +284,12 @@ function Write-Log([string]$Message) {
 }
 
 function Load-Config {
-    $cfg = [pscustomobject]@{ TargetLevel = 100; Apps = @() }
+    $cfg = [pscustomobject]@{ TargetLevel = 100; LastPickDir = ''; Apps = @() }
     if (Test-Path $script:ConfigPath) {
         try {
             $raw = Get-Content $script:ConfigPath -Raw | ConvertFrom-Json
             if ($null -ne $raw.TargetLevel) { $cfg.TargetLevel = [int]$raw.TargetLevel }
+            if ($raw.LastPickDir) { $cfg.LastPickDir = [string]$raw.LastPickDir }
             $loadedApps = @()
             foreach ($item in @($raw.Apps)) {
                 if ($item -and $item.Name) {
@@ -529,15 +530,7 @@ $script:Tray.Visible = $true
 function Find-CS2Folder {
     $rel = 'steamapps\common\Counter-Strike Global Offensive\game\bin\win64'
 
-    # 1) Already-configured cs2 entry
-    foreach ($a in @($script:Config.Apps)) {
-        if (([string]$a.Name) -ieq 'cs2' -and $a.Path) {
-            $d = Split-Path ([string]$a.Path) -ErrorAction SilentlyContinue
-            if ($d -and (Test-Path (Join-Path $d 'cs2.exe'))) { return $d }
-        }
-    }
-
-    # 2) CS2 currently running
+    # 1) CS2 currently running
     try {
         foreach ($p in [System.Diagnostics.Process]::GetProcessesByName('cs2')) {
             try {
@@ -547,7 +540,7 @@ function Find-CS2Folder {
         }
     } catch { }
 
-    # 3) Steam install + every Steam library folder
+    # 2) Steam install + every Steam library folder
     $steamRoots = @()
     foreach ($k in @(
         @{ Key = 'HKCU:\Software\Valve\Steam';               Val = 'SteamPath' },
@@ -817,12 +810,20 @@ $btnAdd.Add_Click({
     $dlg.Title = 'Select application(s) to monitor'
     $dlg.Filter = 'Applications (*.exe)|*.exe'
     $dlg.Multiselect = $true
-    # Start in the CS2 folder (where cs2.exe lives) if Counter-Strike 2 is installed
-    try {
-        $cs2Dir = Find-CS2Folder
-        if ($cs2Dir) { $dlg.InitialDirectory = $cs2Dir }
-    } catch { Write-Log "CS2 folder lookup failed: $($_.Exception.Message)" }
+    # Start folder: the CS2 folder only while cs2.exe is NOT in the list yet;
+    # otherwise (or if CS2 isn't found) the last folder an .exe was picked from.
+    $hasCs2 = $false
+    foreach ($a in @($script:Config.Apps)) { if (([string]$a.Name) -ieq 'cs2') { $hasCs2 = $true; break } }
+    $startDir = $null
+    if (-not $hasCs2) {
+        try { $startDir = Find-CS2Folder } catch { Write-Log "CS2 folder lookup failed: $($_.Exception.Message)" }
+    }
+    if (-not $startDir -and $script:Config.LastPickDir -and (Test-Path ([string]$script:Config.LastPickDir))) {
+        $startDir = [string]$script:Config.LastPickDir
+    }
+    if ($startDir) { $dlg.InitialDirectory = $startDir }
     if ($dlg.ShowDialog($form) -eq [System.Windows.Forms.DialogResult]::OK) {
+        try { $script:Config.LastPickDir = [System.IO.Path]::GetDirectoryName($dlg.FileNames[0]) } catch { }
         $apps = New-Object System.Collections.ArrayList
         foreach ($a in @($script:Config.Apps)) { [void]$apps.Add($a) }
         foreach ($file in $dlg.FileNames) {
