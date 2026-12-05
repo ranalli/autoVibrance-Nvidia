@@ -3,6 +3,7 @@
   NVVibranceMonitor.ps1
   System tray app: while any monitored .exe is running, sets NVIDIA Digital Vibrance
   to 100%. When they all close, restores the driver's stock (default) level.
+  Also supports per-app CPU Core 0 disabling (Processor Affinity) via list checkboxes.
 
   - Only touches displays that are driven by an NVIDIA GPU (the AMD iGPU is ignored).
   - Tray icon: double-click (or right-click > Open) to manage the list.
@@ -263,7 +264,18 @@ function Load-Config {
         try {
             $raw = Get-Content $script:ConfigPath -Raw | ConvertFrom-Json
             if ($null -ne $raw.TargetLevel) { $cfg.TargetLevel = [int]$raw.TargetLevel }
-            $cfg.Apps = @($raw.Apps | Where-Object { $_ -and $_.Name })
+            $loadedApps = @()
+            foreach ($item in @($raw.Apps)) {
+                if ($item -and $item.Name) {
+                    $disableC0 = if ($null -ne $item.DisableCore0) { [bool]$item.DisableCore0 } else { $false }
+                    $loadedApps += [pscustomobject]@{
+                        Name         = [string]$item.Name
+                        Path         = [string]$item.Path
+                        DisableCore0 = $disableC0
+                    }
+                }
+            }
+            $cfg.Apps = $loadedApps
         } catch { Write-Log "Config load failed: $($_.Exception.Message)" }
     }
     return $cfg
@@ -277,6 +289,8 @@ function Save-Config {
 $script:Config = Load-Config
 $script:Active = $false
 $script:Exiting = $false
+$script:SuppressItemCheck = $false
+$script:AffinityAppliedPids = @{}
 
 # ---------- Startup shortcut (Launch at Startup) ----------
 function Test-Startup { Test-Path $script:StartupLnk }
@@ -307,13 +321,41 @@ function Set-Startup([bool]$Enable) {
     }
 }
 
-# ---------- Vibrance control ----------
+# ---------- Vibrance & CPU Affinity control ----------
 function Set-Vibrance([bool]$High) {
     $result = [NvVibrance]::Apply([int]$script:Config.TargetLevel, (-not $High))
     $label = if ($High) { "HIGH ($($script:Config.TargetLevel)%)" } else { 'STOCK' }
     Write-Log "Vibrance $label : $result"
     if ($result -notmatch '->') {
         $script:Tray.ShowBalloonTip(4000, 'NV Vibrance Monitor', $result, [System.Windows.Forms.ToolTipIcon]::Warning)
+    }
+}
+
+function Set-ProcessAffinity([System.Diagnostics.Process]$Proc, [bool]$DisableCore0) {
+    $coreCount = [Environment]::ProcessorCount
+    if ($coreCount -le 1) { return }
+
+    # Build full CPU bitmask (up to 64 logical processors)
+    $effectiveCores = [Math]::Min($coreCount, 63)
+    $allCoresMask = (1L -shl $effectiveCores) - 1L
+    if ($coreCount -ge 64) { $allCoresMask = -1L }
+
+    $targetMask = if ($DisableCore0) { $allCoresMask -band (-bnot 1L) } else { $allCoresMask }
+
+    try {
+        $currentMask = $Proc.ProcessorAffinity.ToInt64()
+        if ($currentMask -ne $targetMask) {
+            $Proc.ProcessorAffinity = [IntPtr]$targetMask
+            if ($DisableCore0 -and -not $script:AffinityAppliedPids.ContainsKey($Proc.Id)) {
+                $script:AffinityAppliedPids[$Proc.Id] = $true
+                Write-Log "Disabled Core 0 for $($Proc.ProcessName).exe (PID $($Proc.Id), Mask: 0x$($targetMask.ToString('X')))"
+            } elseif (-not $DisableCore0) {
+                $script:AffinityAppliedPids.Remove($Proc.Id)
+                Write-Log "Restored all cores for $($Proc.ProcessName).exe (PID $($Proc.Id))"
+            }
+        }
+    } catch {
+        # Ignore access denied on protected/anti-cheat processes unless elevated
     }
 }
 
@@ -325,26 +367,54 @@ function Update-Tooltip {
     if ($script:StatusLabel) { $script:StatusLabel.Text = "Status: $state   |   Watching $(@($script:Config.Apps).Count) app(s)" }
 }
 
-function Test-AnyRunning {
-    $apps = @($script:Config.Apps)
-    if ($apps.Count -eq 0) { return $false }
-    $running = @{}
-    foreach ($p in [System.Diagnostics.Process]::GetProcesses()) {
-        try { $running[$p.ProcessName.ToLowerInvariant()] = $true } catch { } finally { $p.Dispose() }
-    }
-    foreach ($a in $apps) {
-        if ($running.ContainsKey(([string]$a.Name).ToLowerInvariant())) { return $true }
-    }
-    return $false
-}
-
 function Check-Apps {
-    $any = Test-AnyRunning
-    if ($any -and -not $script:Active) {
+    $apps = @($script:Config.Apps)
+    if ($apps.Count -eq 0) {
+        if ($script:Active) {
+            $script:Active = $false
+            Set-Vibrance $false
+            Update-Tooltip
+        }
+        return
+    }
+
+    # Lookup map of configured apps by lowercase process name
+    $appMap = @{}
+    foreach ($a in $apps) {
+        $appMap[([string]$a.Name).ToLowerInvariant()] = $a
+    }
+
+    $anyRunning = $false
+    $activePids = @{}
+
+    foreach ($p in [System.Diagnostics.Process]::GetProcesses()) {
+        try {
+            $pName = $p.ProcessName.ToLowerInvariant()
+            if ($appMap.ContainsKey($pName)) {
+                $anyRunning = $true
+                $activePids[$p.Id] = $true
+                $cfgApp = $appMap[$pName]
+                $disableC0 = [bool]$cfgApp.DisableCore0
+
+                if ($disableC0 -or $script:AffinityAppliedPids.ContainsKey($p.Id)) {
+                    Set-ProcessAffinity -Proc $p -DisableCore0 $disableC0
+                }
+            }
+        } catch { } finally { $p.Dispose() }
+    }
+
+    # Prune closed PIDs from tracking dictionary
+    foreach ($trackedPid in @($script:AffinityAppliedPids.Keys)) {
+        if (-not $activePids.ContainsKey($trackedPid)) {
+            $script:AffinityAppliedPids.Remove($trackedPid)
+        }
+    }
+
+    if ($anyRunning -and -not $script:Active) {
         $script:Active = $true
         Set-Vibrance $true
         Update-Tooltip
-    } elseif (-not $any -and $script:Active) {
+    } elseif (-not $anyRunning -and $script:Active) {
         $script:Active = $false
         Set-Vibrance $false
         Update-Tooltip
@@ -416,9 +486,9 @@ $script:Tray.Visible = $true
 # ---------- Manager window ----------
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'NV Vibrance Monitor'
-$form.Size = New-Object System.Drawing.Size(640, 440)
+$form.Size = New-Object System.Drawing.Size(680, 440)
 $form.StartPosition = 'CenterScreen'
-$form.MinimumSize = New-Object System.Drawing.Size(480, 300)
+$form.MinimumSize = New-Object System.Drawing.Size(520, 300)
 $form.ShowInTaskbar = $true
 $form.Icon = $script:Tray.Icon
 
@@ -427,11 +497,13 @@ $list.View = 'Details'
 $list.FullRowSelect = $true
 $list.MultiSelect = $true
 $list.GridLines = $true
+$list.CheckBoxes = $true
 $list.HideSelection = $false
-[void]$list.Columns.Add('Process', 170)
-[void]$list.Columns.Add('Path', 420)
+[void]$list.Columns.Add('Disable Core 0', 105)
+[void]$list.Columns.Add('Process', 155)
+[void]$list.Columns.Add('Path', 375)
 $list.Location = New-Object System.Drawing.Point(12, 12)
-$list.Size = New-Object System.Drawing.Size(600, 310)
+$list.Size = New-Object System.Drawing.Size(640, 310)
 $list.Anchor = 'Top,Bottom,Left,Right'
 
 $btnAdd = New-Object System.Windows.Forms.Button
@@ -446,26 +518,58 @@ $btnRemove.Size = New-Object System.Drawing.Size(100, 30)
 $btnRemove.Location = New-Object System.Drawing.Point(120, 332)
 $btnRemove.Anchor = 'Bottom,Left'
 
+$lblHint = New-Object System.Windows.Forms.Label
+$lblHint.Text = 'Check the box next to an app to disable CPU Core 0 while it runs.'
+$lblHint.ForeColor = [System.Drawing.SystemColors]::GrayText
+$lblHint.AutoSize = $false
+$lblHint.TextAlign = 'MiddleRight'
+$lblHint.Size = New-Object System.Drawing.Size(420, 30)
+$lblHint.Location = New-Object System.Drawing.Point(232, 332)
+$lblHint.Anchor = 'Bottom,Right'
+
 $script:StatusLabel = New-Object System.Windows.Forms.Label
 $script:StatusLabel.AutoSize = $false
-$script:StatusLabel.Size = New-Object System.Drawing.Size(600, 20)
+$script:StatusLabel.Size = New-Object System.Drawing.Size(640, 20)
 $script:StatusLabel.Location = New-Object System.Drawing.Point(12, 372)
 $script:StatusLabel.Anchor = 'Bottom,Left,Right'
 
-$form.Controls.AddRange(@($list, $btnAdd, $btnRemove, $script:StatusLabel))
+$form.Controls.AddRange(@($list, $btnAdd, $btnRemove, $lblHint, $script:StatusLabel))
 
 function Refresh-List {
+    $script:SuppressItemCheck = $true
     $list.BeginUpdate()
     $list.Items.Clear()
     foreach ($a in @($script:Config.Apps)) {
-        $item = New-Object System.Windows.Forms.ListViewItem(([string]$a.Name + '.exe'))
+        $isDisabled = [bool]$a.DisableCore0
+        $item = New-Object System.Windows.Forms.ListViewItem($(if ($isDisabled) { 'Yes' } else { 'No' }))
+        $item.Checked = $isDisabled
+        [void]$item.SubItems.Add(([string]$a.Name + '.exe'))
         [void]$item.SubItems.Add([string]$a.Path)
         $item.Tag = [string]$a.Name
         [void]$list.Items.Add($item)
     }
     $list.EndUpdate()
+    $script:SuppressItemCheck = $false
     Update-Tooltip
 }
+
+$list.Add_ItemChecked({
+    param($sender, $e)
+    if ($script:SuppressItemCheck -or -not $e.Item -or -not $e.Item.Tag) { return }
+
+    $targetName = [string]$e.Item.Tag
+    $isChecked = [bool]$e.Item.Checked
+    $e.Item.Text = if ($isChecked) { 'Yes' } else { 'No' }
+
+    foreach ($a in @($script:Config.Apps)) {
+        if (([string]$a.Name) -ieq $targetName) {
+            $a.DisableCore0 = $isChecked
+            break
+        }
+    }
+    Save-Config
+    Check-Apps
+})
 
 $btnAdd.Add_Click({
     $dlg = New-Object System.Windows.Forms.OpenFileDialog
@@ -479,7 +583,13 @@ $btnAdd.Add_Click({
             $name = [System.IO.Path]::GetFileNameWithoutExtension($file)
             $exists = $false
             foreach ($a in $apps) { if (([string]$a.Name) -ieq $name) { $exists = $true; break } }
-            if (-not $exists) { [void]$apps.Add([pscustomobject]@{ Name = $name; Path = $file }) }
+            if (-not $exists) {
+                [void]$apps.Add([pscustomobject]@{
+                    Name         = $name
+                    Path         = $file
+                    DisableCore0 = $false
+                })
+            }
         }
         $script:Config.Apps = @($apps)
         Save-Config
@@ -562,3 +672,4 @@ try {
     try { $script:Mutex.ReleaseMutex() } catch { }
     Write-Log 'Exited.'
 }
+
