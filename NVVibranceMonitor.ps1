@@ -1,9 +1,13 @@
 #Requires -Version 5.1
 <#
   NVVibranceMonitor.ps1
-  System tray app: while any monitored .exe is running, sets NVIDIA Digital Vibrance
-  to 100%. When they all close, restores the driver's stock (default) level.
-  Also supports per-app CPU Core 0 disabling (Processor Affinity) via list checkboxes.
+  System tray app: while a monitored .exe is running, sets NVIDIA Digital Vibrance to that
+  app's own level (0-100%, set with the slider). When they all close, restores the driver's
+  stock (default) level.
+  Per-app options in the list: a Vibrance on/off checkbox, a Vibrance level (slider under the
+  list) and a CPU Core 0 disable (Processor Affinity) checkbox.
+  If several vibrance-enabled apps run at once, the one in the foreground wins; otherwise the
+  highest level among them is used.
 
   - Only touches displays that are driven by an NVIDIA GPU (the AMD iGPU is ignored).
   - Tray icon: double-click (or right-click > Open) to manage the list.
@@ -34,6 +38,20 @@ public static class Win32Console
     [DllImport("kernel32.dll")] static extern IntPtr GetConsoleWindow();
     [DllImport("user32.dll")]   static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
     public static void Hide() { IntPtr h = GetConsoleWindow(); if (h != IntPtr.Zero) ShowWindow(h, 0); }
+}
+
+public static class Win32Fg
+{
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+    public static int GetPid()
+    {
+        IntPtr h = GetForegroundWindow();
+        if (h == IntPtr.Zero) return 0;
+        uint pid;
+        GetWindowThreadProcessId(h, out pid);
+        return (int)pid;
+    }
 }
 
 public static class NvVibrance
@@ -132,6 +150,13 @@ public static class NvVibrance
         catch (Exception ex) { return "NvAPI unavailable: " + ex.Message; }
     }
 
+    // Map a 0-100 percentage onto the driver's own min..max range (legacy API is 0-63, Ex API is 0-100)
+    static int Scale(int percent, int min, int max)
+    {
+        int p = Math.Max(0, Math.Min(100, percent));
+        return min + (int)Math.Round((max - min) * (p / 100.0));
+    }
+
     static string GpuName(IntPtr gpu)
     {
         StringBuilder sb = new StringBuilder(64);
@@ -182,7 +207,7 @@ public static class NvVibrance
                 r = _getEx(h, outId, ref info);
                 if (r == 0)
                 {
-                    int level = stock ? info.defaultLevel : Math.Max(info.minLevel, Math.Min(info.maxLevel, percent));
+                    int level = stock ? info.defaultLevel : Scale(percent, info.minLevel, info.maxLevel);
                     info.currentLevel = level;
                     r = _setEx(h, outId, ref info);
                     if (r == 0)
@@ -203,7 +228,7 @@ public static class NvVibrance
                 if (rLeg == 0)
                 {
                     int defaultLvl = (info.minLevel + info.maxLevel) / 2;
-                    int level = stock ? defaultLvl : Math.Max(info.minLevel, Math.Min(info.maxLevel, percent));
+                    int level = stock ? defaultLvl : Scale(percent, info.minLevel, info.maxLevel);
                     rLeg = _setLegacy(h, outId, level);
                     if (rLeg == 0)
                     {
@@ -268,10 +293,16 @@ function Load-Config {
             foreach ($item in @($raw.Apps)) {
                 if ($item -and $item.Name) {
                     $disableC0 = if ($null -ne $item.DisableCore0) { [bool]$item.DisableCore0 } else { $false }
+                    # Older configs have no per-app vibrance settings: default to ON at the old global level
+                    $vibOn  = if ($null -ne $item.Vibrance) { [bool]$item.Vibrance } else { $true }
+                    $vibLvl = if ($null -ne $item.VibranceLevel) { [int]$item.VibranceLevel } else { [int]$cfg.TargetLevel }
+                    $vibLvl = [Math]::Max(0, [Math]::Min(100, $vibLvl))
                     $loadedApps += [pscustomobject]@{
-                        Name         = [string]$item.Name
-                        Path         = [string]$item.Path
-                        DisableCore0 = $disableC0
+                        Name          = [string]$item.Name
+                        Path          = [string]$item.Path
+                        DisableCore0  = $disableC0
+                        Vibrance      = $vibOn
+                        VibranceLevel = $vibLvl
                     }
                 }
             }
@@ -289,7 +320,8 @@ function Save-Config {
 $script:Config = Load-Config
 $script:Active = $false
 $script:Exiting = $false
-$script:SuppressItemCheck = $false
+$script:SuppressSlider = $false
+$script:AppliedLevel = $null
 $script:AffinityAppliedPids = @{}
 
 # ---------- Startup shortcut (Launch at Startup) ----------
@@ -322,9 +354,9 @@ function Set-Startup([bool]$Enable) {
 }
 
 # ---------- Vibrance & CPU Affinity control ----------
-function Set-Vibrance([bool]$High) {
-    $result = [NvVibrance]::Apply([int]$script:Config.TargetLevel, (-not $High))
-    $label = if ($High) { "HIGH ($($script:Config.TargetLevel)%)" } else { 'STOCK' }
+function Set-Vibrance([bool]$High, [int]$Level = 100) {
+    $result = [NvVibrance]::Apply($Level, (-not $High))
+    $label = if ($High) { "HIGH ($Level%)" } else { 'STOCK' }
     Write-Log "Vibrance $label : $result"
     if ($result -notmatch '->') {
         $script:Tray.ShowBalloonTip(4000, 'NV Vibrance Monitor', $result, [System.Windows.Forms.ToolTipIcon]::Warning)
@@ -360,7 +392,7 @@ function Set-ProcessAffinity([System.Diagnostics.Process]$Proc, [bool]$DisableCo
 }
 
 function Update-Tooltip {
-    $state = if ($script:Active) { "Active ($($script:Config.TargetLevel)%)" } else { 'Stock' }
+    $state = if ($script:Active -and $null -ne $script:AppliedLevel) { "Active ($($script:AppliedLevel)%)" } else { 'Stock' }
     $text = "NV Vibrance - $state"
     if ($text.Length -gt 63) { $text = $text.Substring(0, 63) }
     $script:Tray.Text = $text
@@ -369,53 +401,63 @@ function Update-Tooltip {
 
 function Check-Apps {
     $apps = @($script:Config.Apps)
-    if ($apps.Count -eq 0) {
-        if ($script:Active) {
-            $script:Active = $false
-            Set-Vibrance $false
+    $desired = $null   # vibrance % to apply, or $null = stock
+
+    if ($apps.Count -gt 0) {
+        # Lookup map of configured apps by lowercase process name
+        $appMap = @{}
+        foreach ($a in $apps) {
+            $appMap[([string]$a.Name).ToLowerInvariant()] = $a
+        }
+
+        $activePids = @{}
+        $vibRunning = @{}   # PID -> vibrance level, for running apps whose Vibrance toggle is on
+
+        foreach ($p in [System.Diagnostics.Process]::GetProcesses()) {
+            try {
+                $pName = $p.ProcessName.ToLowerInvariant()
+                if ($appMap.ContainsKey($pName)) {
+                    $activePids[$p.Id] = $true
+                    $cfgApp = $appMap[$pName]
+                    $disableC0 = [bool]$cfgApp.DisableCore0
+
+                    if ([bool]$cfgApp.Vibrance) { $vibRunning[$p.Id] = [int]$cfgApp.VibranceLevel }
+
+                    if ($disableC0 -or $script:AffinityAppliedPids.ContainsKey($p.Id)) {
+                        Set-ProcessAffinity -Proc $p -DisableCore0 $disableC0
+                    }
+                }
+            } catch { } finally { $p.Dispose() }
+        }
+
+        # Prune closed PIDs from tracking dictionary
+        foreach ($trackedPid in @($script:AffinityAppliedPids.Keys)) {
+            if (-not $activePids.ContainsKey($trackedPid)) {
+                $script:AffinityAppliedPids.Remove($trackedPid)
+            }
+        }
+
+        # Pick the vibrance level: foreground app wins, otherwise the highest level among running apps
+        if ($vibRunning.Count -gt 0) {
+            $fgPid = [Win32Fg]::GetPid()
+            if ($vibRunning.ContainsKey($fgPid)) {
+                $desired = [int]$vibRunning[$fgPid]
+            } else {
+                $desired = [int](($vibRunning.Values | Measure-Object -Maximum).Maximum)
+            }
+        }
+    }
+
+    if ($null -ne $desired) {
+        if ($script:AppliedLevel -ne $desired) {
+            $script:AppliedLevel = $desired
+            $script:Active = $true
+            Set-Vibrance $true $desired
             Update-Tooltip
         }
-        return
-    }
-
-    # Lookup map of configured apps by lowercase process name
-    $appMap = @{}
-    foreach ($a in $apps) {
-        $appMap[([string]$a.Name).ToLowerInvariant()] = $a
-    }
-
-    $anyRunning = $false
-    $activePids = @{}
-
-    foreach ($p in [System.Diagnostics.Process]::GetProcesses()) {
-        try {
-            $pName = $p.ProcessName.ToLowerInvariant()
-            if ($appMap.ContainsKey($pName)) {
-                $anyRunning = $true
-                $activePids[$p.Id] = $true
-                $cfgApp = $appMap[$pName]
-                $disableC0 = [bool]$cfgApp.DisableCore0
-
-                if ($disableC0 -or $script:AffinityAppliedPids.ContainsKey($p.Id)) {
-                    Set-ProcessAffinity -Proc $p -DisableCore0 $disableC0
-                }
-            }
-        } catch { } finally { $p.Dispose() }
-    }
-
-    # Prune closed PIDs from tracking dictionary
-    foreach ($trackedPid in @($script:AffinityAppliedPids.Keys)) {
-        if (-not $activePids.ContainsKey($trackedPid)) {
-            $script:AffinityAppliedPids.Remove($trackedPid)
-        }
-    }
-
-    if ($anyRunning -and -not $script:Active) {
-        $script:Active = $true
-        Set-Vibrance $true
-        Update-Tooltip
-    } elseif (-not $anyRunning -and $script:Active) {
+    } elseif ($script:Active) {
         $script:Active = $false
+        $script:AppliedLevel = $null
         Set-Vibrance $false
         Update-Tooltip
     }
@@ -483,92 +525,291 @@ if (-not $iconLoaded -and $script:EmbeddedIconBase64) {
 }
 $script:Tray.Visible = $true
 
+# ---------- Counter-Strike 2 folder lookup (used as the file picker's starting folder) ----------
+function Find-CS2Folder {
+    $rel = 'steamapps\common\Counter-Strike Global Offensive\game\bin\win64'
+
+    # 1) Already-configured cs2 entry
+    foreach ($a in @($script:Config.Apps)) {
+        if (([string]$a.Name) -ieq 'cs2' -and $a.Path) {
+            $d = Split-Path ([string]$a.Path) -ErrorAction SilentlyContinue
+            if ($d -and (Test-Path (Join-Path $d 'cs2.exe'))) { return $d }
+        }
+    }
+
+    # 2) CS2 currently running
+    try {
+        foreach ($p in [System.Diagnostics.Process]::GetProcessesByName('cs2')) {
+            try {
+                $f = $p.MainModule.FileName
+                if ($f -and (Test-Path $f)) { return (Split-Path $f) }
+            } catch { } finally { $p.Dispose() }
+        }
+    } catch { }
+
+    # 3) Steam install + every Steam library folder
+    $steamRoots = @()
+    foreach ($k in @(
+        @{ Key = 'HKCU:\Software\Valve\Steam';               Val = 'SteamPath' },
+        @{ Key = 'HKLM:\SOFTWARE\WOW6432Node\Valve\Steam';   Val = 'InstallPath' },
+        @{ Key = 'HKLM:\SOFTWARE\Valve\Steam';               Val = 'InstallPath' }
+    )) {
+        try {
+            $v = (Get-ItemProperty -Path $k.Key -Name $k.Val -ErrorAction Stop).($k.Val)
+            if ($v) { $steamRoots += ([string]$v -replace '/', '\') }
+        } catch { }
+    }
+    $steamRoots += (Join-Path ${env:ProgramFiles(x86)} 'Steam')
+
+    $libraries = New-Object System.Collections.ArrayList
+    foreach ($root in ($steamRoots | Select-Object -Unique)) {
+        if (-not $root -or -not (Test-Path $root)) { continue }
+        [void]$libraries.Add($root)
+        $vdf = Join-Path $root 'steamapps\libraryfolders.vdf'
+        if (Test-Path $vdf) {
+            try {
+                foreach ($m in [regex]::Matches((Get-Content $vdf -Raw), '"path"\s+"([^"]+)"')) {
+                    [void]$libraries.Add(($m.Groups[1].Value -replace '\\\\', '\'))
+                }
+            } catch { }
+        }
+    }
+
+    foreach ($lib in ($libraries | Select-Object -Unique)) {
+        $dir = Join-Path $lib $rel
+        if (Test-Path (Join-Path $dir 'cs2.exe')) { return $dir }
+    }
+    return $null
+}
+
 # ---------- Manager window ----------
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'NV Vibrance Monitor'
-$form.Size = New-Object System.Drawing.Size(680, 440)
+$form.Size = New-Object System.Drawing.Size(760, 510)
 $form.StartPosition = 'CenterScreen'
-$form.MinimumSize = New-Object System.Drawing.Size(520, 300)
+$form.MinimumSize = New-Object System.Drawing.Size(620, 390)
 $form.ShowInTaskbar = $true
 $form.Icon = $script:Tray.Icon
 
+# Owner-drawn list so we can show two checkbox columns (Vibrance + Disable Core 0)
 $list = New-Object System.Windows.Forms.ListView
 $list.View = 'Details'
 $list.FullRowSelect = $true
 $list.MultiSelect = $true
 $list.GridLines = $true
-$list.CheckBoxes = $true
 $list.HideSelection = $false
-[void]$list.Columns.Add('Disable Core 0', 105)
-[void]$list.Columns.Add('Process', 155)
-[void]$list.Columns.Add('Path', 375)
+$list.OwnerDraw = $true
+[void]$list.Columns.Add('Vibrance', 70)
+[void]$list.Columns.Add('Level', 55)
+[void]$list.Columns.Add('Disable Core 0', 100)
+[void]$list.Columns.Add('Process', 150)
+[void]$list.Columns.Add('Path', 310)
 $list.Location = New-Object System.Drawing.Point(12, 12)
-$list.Size = New-Object System.Drawing.Size(640, 310)
+$list.Size = New-Object System.Drawing.Size(720, 300)
 $list.Anchor = 'Top,Bottom,Left,Right'
+try {
+    $list.GetType().GetProperty('DoubleBuffered', [System.Reflection.BindingFlags]'Instance,NonPublic').SetValue($list, $true, $null)
+} catch { }
+
+# Per-app vibrance slider (edits every selected app)
+$lblSlider = New-Object System.Windows.Forms.Label
+$lblSlider.AutoSize = $false
+$lblSlider.AutoEllipsis = $true
+$lblSlider.TextAlign = 'MiddleLeft'
+$lblSlider.Text = 'Vibrance level: select an app'
+$lblSlider.Size = New-Object System.Drawing.Size(230, 30)
+$lblSlider.Location = New-Object System.Drawing.Point(12, 322)
+$lblSlider.Anchor = 'Bottom,Left'
+
+$trk = New-Object System.Windows.Forms.TrackBar
+$trk.Minimum = 0
+$trk.Maximum = 100
+$trk.TickFrequency = 10
+$trk.SmallChange = 1
+$trk.LargeChange = 10
+$trk.Value = 100
+$trk.Enabled = $false
+$trk.Size = New-Object System.Drawing.Size(400, 40)
+$trk.Location = New-Object System.Drawing.Point(245, 318)
+$trk.Anchor = 'Bottom,Left,Right'
+
+$lblValue = New-Object System.Windows.Forms.Label
+$lblValue.AutoSize = $false
+$lblValue.TextAlign = 'MiddleLeft'
+$lblValue.Text = ''
+$lblValue.Size = New-Object System.Drawing.Size(70, 30)
+$lblValue.Location = New-Object System.Drawing.Point(655, 322)
+$lblValue.Anchor = 'Bottom,Right'
 
 $btnAdd = New-Object System.Windows.Forms.Button
 $btnAdd.Text = 'Add...'
 $btnAdd.Size = New-Object System.Drawing.Size(100, 30)
-$btnAdd.Location = New-Object System.Drawing.Point(12, 332)
+$btnAdd.Location = New-Object System.Drawing.Point(12, 366)
 $btnAdd.Anchor = 'Bottom,Left'
 
 $btnRemove = New-Object System.Windows.Forms.Button
 $btnRemove.Text = 'Remove'
 $btnRemove.Size = New-Object System.Drawing.Size(100, 30)
-$btnRemove.Location = New-Object System.Drawing.Point(120, 332)
+$btnRemove.Location = New-Object System.Drawing.Point(120, 366)
 $btnRemove.Anchor = 'Bottom,Left'
 
 $lblHint = New-Object System.Windows.Forms.Label
-$lblHint.Text = 'Check the box next to an app to disable CPU Core 0 while it runs.'
+$lblHint.Text = 'Click a checkbox to toggle it. Select app(s), then use the slider to set their vibrance %.'
 $lblHint.ForeColor = [System.Drawing.SystemColors]::GrayText
 $lblHint.AutoSize = $false
 $lblHint.TextAlign = 'MiddleRight'
-$lblHint.Size = New-Object System.Drawing.Size(420, 30)
-$lblHint.Location = New-Object System.Drawing.Point(232, 332)
+$lblHint.Size = New-Object System.Drawing.Size(500, 30)
+$lblHint.Location = New-Object System.Drawing.Point(232, 366)
 $lblHint.Anchor = 'Bottom,Right'
 
 $script:StatusLabel = New-Object System.Windows.Forms.Label
 $script:StatusLabel.AutoSize = $false
-$script:StatusLabel.Size = New-Object System.Drawing.Size(640, 20)
-$script:StatusLabel.Location = New-Object System.Drawing.Point(12, 372)
+$script:StatusLabel.Size = New-Object System.Drawing.Size(720, 20)
+$script:StatusLabel.Location = New-Object System.Drawing.Point(12, 406)
 $script:StatusLabel.Anchor = 'Bottom,Left,Right'
 
-$form.Controls.AddRange(@($list, $btnAdd, $btnRemove, $lblHint, $script:StatusLabel))
+$form.Controls.AddRange(@($list, $lblSlider, $trk, $lblValue, $btnAdd, $btnRemove, $lblHint, $script:StatusLabel))
+
+# Debounce: apply + save a moment after the slider stops moving (live preview while the app runs)
+$script:SliderTimer = New-Object System.Windows.Forms.Timer
+$script:SliderTimer.Interval = 300
+$script:SliderTimer.Add_Tick({
+    $script:SliderTimer.Stop()
+    Save-Config
+    try { Check-Apps } catch { Write-Log "Slider apply error: $($_.Exception.Message)" }
+})
+
+function Update-SliderState {
+    $sel = @($list.SelectedItems)
+    $script:SuppressSlider = $true
+    try {
+        if ($sel.Count -eq 0) {
+            $trk.Enabled = $false
+            $lblSlider.Text = 'Vibrance level: select an app'
+            $lblValue.Text = ''
+        } else {
+            $first = $sel[0]
+            $lvl = 100
+            $vOn = $true
+            foreach ($a in @($script:Config.Apps)) {
+                if (([string]$a.Name) -ieq ([string]$first.Tag)) {
+                    $lvl = [int]$a.VibranceLevel
+                    $vOn = [bool]$a.Vibrance
+                    break
+                }
+            }
+            $trk.Enabled = $true
+            $trk.Value = [Math]::Max(0, [Math]::Min(100, $lvl))
+            $lblValue.Text = "$($trk.Value)%"
+            $who = ([string]$first.Tag) + '.exe'
+            if ($sel.Count -gt 1) { $who += " +$($sel.Count - 1) more" }
+            if (-not $vOn -and $sel.Count -eq 1) { $who += ' (vibrance off)' }
+            $lblSlider.Text = "Vibrance level: $who"
+        }
+    } finally { $script:SuppressSlider = $false }
+}
 
 function Refresh-List {
-    $script:SuppressItemCheck = $true
     $list.BeginUpdate()
     $list.Items.Clear()
     foreach ($a in @($script:Config.Apps)) {
-        $isDisabled = [bool]$a.DisableCore0
-        $item = New-Object System.Windows.Forms.ListViewItem($(if ($isDisabled) { 'Yes' } else { 'No' }))
-        $item.Checked = $isDisabled
+        # Column order: 0 Vibrance (Yes/No), 1 Level, 2 Disable Core 0 (Yes/No), 3 Process, 4 Path
+        $item = New-Object System.Windows.Forms.ListViewItem($(if ([bool]$a.Vibrance) { 'Yes' } else { 'No' }))
+        [void]$item.SubItems.Add(('{0}%' -f [int]$a.VibranceLevel))
+        [void]$item.SubItems.Add($(if ([bool]$a.DisableCore0) { 'Yes' } else { 'No' }))
         [void]$item.SubItems.Add(([string]$a.Name + '.exe'))
         [void]$item.SubItems.Add([string]$a.Path)
         $item.Tag = [string]$a.Name
         [void]$list.Items.Add($item)
     }
     $list.EndUpdate()
-    $script:SuppressItemCheck = $false
+    Update-SliderState
     Update-Tooltip
 }
 
-$list.Add_ItemChecked({
+# ----- Owner drawing: checkboxes in columns 0 and 2, dimmed level when vibrance is off -----
+$list.Add_DrawColumnHeader({ param($sender, $e) $e.DrawDefault = $true })
+$list.Add_DrawSubItem({
     param($sender, $e)
-    if ($script:SuppressItemCheck -or -not $e.Item -or -not $e.Item.Tag) { return }
+    try {
+        $g = $e.Graphics
+        $b = $e.Bounds
+        $sel = $e.Item.Selected
+        $focused = $list.Focused
 
-    $targetName = [string]$e.Item.Tag
-    $isChecked = [bool]$e.Item.Checked
-    $e.Item.Text = if ($isChecked) { 'Yes' } else { 'No' }
+        $backColor = $list.BackColor
+        $foreColor = [System.Drawing.SystemColors]::WindowText
+        if ($sel) {
+            if ($focused) {
+                $backColor = [System.Drawing.SystemColors]::Highlight
+                $foreColor = [System.Drawing.SystemColors]::HighlightText
+            } else {
+                $backColor = [System.Drawing.SystemColors]::ControlLight
+            }
+        }
+        $brush = New-Object System.Drawing.SolidBrush($backColor)
+        $g.FillRectangle($brush, $b)
+        $brush.Dispose()
 
+        $col = $e.ColumnIndex
+        if ($col -eq 0 -or $col -eq 2) {
+            $on = ($e.SubItem.Text -eq 'Yes')
+            $state = if ($on) { [System.Windows.Forms.VisualStyles.CheckBoxState]::CheckedNormal } else { [System.Windows.Forms.VisualStyles.CheckBoxState]::UncheckedNormal }
+            $sz = [System.Windows.Forms.CheckBoxRenderer]::GetGlyphSize($g, $state)
+            $px = $b.X + [int](($b.Width - $sz.Width) / 2)
+            $py = $b.Y + [int](($b.Height - $sz.Height) / 2)
+            [System.Windows.Forms.CheckBoxRenderer]::DrawCheckBox($g, (New-Object System.Drawing.Point($px, $py)), $state)
+        } else {
+            if ($col -eq 1 -and $e.Item.Text -ne 'Yes') { $foreColor = [System.Drawing.SystemColors]::GrayText }
+            $rect = New-Object System.Drawing.Rectangle(($b.X + 4), $b.Y, ($b.Width - 6), $b.Height)
+            $flags = [System.Windows.Forms.TextFormatFlags]'VerticalCenter, Left, EndEllipsis, NoPrefix'
+            [System.Windows.Forms.TextRenderer]::DrawText($g, $e.SubItem.Text, $list.Font, $rect, $foreColor, $flags)
+        }
+    } catch { }
+})
+
+# ----- Click a checkbox cell to toggle it -----
+$list.Add_MouseDown({
+    param($sender, $e)
+    if ($e.Button -ne [System.Windows.Forms.MouseButtons]::Left) { return }
+    $item = $list.GetItemAt($e.X, $e.Y)
+    if (-not $item) { return }
+    $sub = $item.GetSubItemAt($e.X, $e.Y)
+    if (-not $sub) { return }
+    $col = $item.SubItems.IndexOf($sub)
+    if ($col -ne 0 -and $col -ne 2) { return }
+
+    $name = [string]$item.Tag
+    $newVal = ($sub.Text -ne 'Yes')
     foreach ($a in @($script:Config.Apps)) {
-        if (([string]$a.Name) -ieq $targetName) {
-            $a.DisableCore0 = $isChecked
+        if (([string]$a.Name) -ieq $name) {
+            if ($col -eq 0) { $a.Vibrance = $newVal } else { $a.DisableCore0 = $newVal }
             break
         }
     }
+    $sub.Text = if ($newVal) { 'Yes' } else { 'No' }
+    $list.Invalidate()
+    Update-SliderState
     Save-Config
     Check-Apps
+})
+
+$list.Add_SelectedIndexChanged({ Update-SliderState })
+
+# ----- Slider: updates every selected app -----
+$trk.Add_ValueChanged({
+    if ($script:SuppressSlider) { return }
+    $v = [int]$trk.Value
+    $lblValue.Text = "$v%"
+    $names = @($list.SelectedItems | ForEach-Object { [string]$_.Tag })
+    if ($names.Count -eq 0) { return }
+    foreach ($a in @($script:Config.Apps)) {
+        if ($names -contains ([string]$a.Name)) { $a.VibranceLevel = $v }
+    }
+    foreach ($it in @($list.SelectedItems)) { $it.SubItems[1].Text = "$v%" }
+    $list.Invalidate()
+    $script:SliderTimer.Stop()
+    $script:SliderTimer.Start()
 })
 
 $btnAdd.Add_Click({
@@ -576,6 +817,11 @@ $btnAdd.Add_Click({
     $dlg.Title = 'Select application(s) to monitor'
     $dlg.Filter = 'Applications (*.exe)|*.exe'
     $dlg.Multiselect = $true
+    # Start in the CS2 folder (where cs2.exe lives) if Counter-Strike 2 is installed
+    try {
+        $cs2Dir = Find-CS2Folder
+        if ($cs2Dir) { $dlg.InitialDirectory = $cs2Dir }
+    } catch { Write-Log "CS2 folder lookup failed: $($_.Exception.Message)" }
     if ($dlg.ShowDialog($form) -eq [System.Windows.Forms.DialogResult]::OK) {
         $apps = New-Object System.Collections.ArrayList
         foreach ($a in @($script:Config.Apps)) { [void]$apps.Add($a) }
@@ -585,9 +831,11 @@ $btnAdd.Add_Click({
             foreach ($a in $apps) { if (([string]$a.Name) -ieq $name) { $exists = $true; break } }
             if (-not $exists) {
                 [void]$apps.Add([pscustomobject]@{
-                    Name         = $name
-                    Path         = $file
-                    DisableCore0 = $false
+                    Name          = $name
+                    Path          = $file
+                    DisableCore0  = $false
+                    Vibrance      = $true
+                    VibranceLevel = [int]$script:Config.TargetLevel
                 })
             }
         }
@@ -648,6 +896,8 @@ $miStartup.Add_Click({
 $miExit.Add_Click({
     $script:Exiting = $true
     $script:Timer.Stop()
+    $script:SliderTimer.Stop()
+    Save-Config
     if ($script:Active) { Set-Vibrance $false; $script:Active = $false }
     $script:Tray.Visible = $false
     $script:Tray.Dispose()
