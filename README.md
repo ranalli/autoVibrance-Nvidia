@@ -23,7 +23,7 @@ A lightweight Windows system tray utility for Counter-Strike 2 and other games. 
 - **Self-Installing:** On first run the script saves a copy of itself to `%LOCALAPPDATA%\cs2tility` (downloading it when started with `irm | iex`), adds a **cs2tility** shortcut to your Desktop and shows a welcome window with three check boxes (**Launch at Startup** and **Check for updates at startup** preselected, **Install updates automatically** off) that you confirm with **Continue**. The manager window then opens and asks whether cs2tility should find Counter-Strike 2 and add it for you; choose **No** to start with an empty list. You can change that later with **Launch at Startup** in Settings.
 - **Settings Window:** Open it from the tray menu (**Settings...**) or the **Settings...** button in the manager window. It holds **Launch at Startup**, **Check for updates at startup** (with **Install updates automatically** under it), the **Check for Updates...** button, the **Logging** level (`Disabled`, `Info` or `Debug`), an **Open config and logs folder** button (opens Explorer on `%LOCALAPPDATA%\cs2tility` with `config.json` selected) and a small **Uninstall...** button.
 - **Logging Levels:** `Disabled` writes no log. `Info` (default) records what the app does: apps detected and closed, vibrance changes, core and priority changes, list edits, update checks, Region Selector changes, install and uninstall steps and errors. `Debug` adds detailed diagnostics: the settings applied to each detected app, why a vibrance level was chosen, config saves, denied affinity/priority changes, update version comparison and environment details.
-- **Custom Tray Icon with Built-In Fallback:** Uses `cs2tility.png` (or `cs2tility.ico`) if found next to the script or in `%LOCALAPPDATA%\cs2tility\`. If none exists, it tries to download `cs2tility.png` from the root of this repository into `%LOCALAPPDATA%\cs2tility\`. If that fails (for example, when offline), it falls back to a small icon embedded in the script, so no external image file is required.
+- **Custom Tray Icon with Built-In Fallback:** Uses a custom `cs2tility.ico` (or `cs2tility.png`) if you put one next to the script. Otherwise it downloads `vibrance.ico` from the root of this repository into `%LOCALAPPDATA%\cs2tility\` and uses that for the tray, the window and the shortcuts. If the download fails (for example, when offline), it falls back to a small icon embedded in the script, so no external image file is required.
 - **Safe Restoration:** Automatically restores your stock vibrance level when exiting the tray app or logging off Windows.
 
 ---
@@ -86,7 +86,7 @@ Counter-Strike 2 matchmaking connects through Valve's **Steam Datagram Relay (SD
 3. Click a marker, or tick its row in the list, to mark a region as blocked. Blocked regions turn red with a white X, and a blue ring marks changes that have not been applied yet. Several servers in the same city are fanned out around the city so each one stays clickable.
 4. Click **Apply changes**. Windows asks for administrator approval (UAC) because firewall rules can only be changed by an administrator. Only the firewall step is elevated, not the whole app.
 
-Other buttons: **Refresh pings** (measure again), **Reload server list** (download Valve's list again), **Unblock all** (stages removal of every `CS2RegionPicker_*` rule; press **Apply changes** to finish).
+Other buttons: **Refresh pings** (measure again), **Reload server list** (download Valve's list again), **Block all but closest** (marks every region except the one with the lowest ping, after you confirm; press **Apply changes** to finish; regions that did not answer a ping are blocked too), **Unblock all** (stages removal of every `CS2RegionPicker_*` rule; press **Apply changes** to finish).
 
 **What it creates**
 
@@ -213,4 +213,4 @@ Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $
 
 ## Publishing a New Version (for maintainers)
 
-The updater reads the version number from the `$script:AppVersion = 'x.y.z'` line near the top of `cs2tility.ps1` on the `main` branch. Before you push a new copy to GitHub, increase that number (for example `3.5.0` -> `3.6.0`). Installed copies only offer an update when the published version is higher than their own.
+The updater reads the version number from the `$script:AppVersion = 'x.y.z'` line near the top of `cs2tility.ps1` on the `main` branch. Before you push a new copy to GitHub, increase that number (for example `3.6.1` -> `3.7.0`). Installed copies only offer an update when the published version is higher than their own.
