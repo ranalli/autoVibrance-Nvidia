@@ -13,13 +13,14 @@ A lightweight Windows system tray utility for Counter-Strike 2 and other games. 
 - **Per-App CPU Core Control:** Open **Cores / Priority...** (button, or double-click a row) and untick any logical cores the app should not use. The **Cores Off** column lists them, and the **Disable Cores** checkbox switches that whole selection on or off for the app (processor affinity) without losing it. New apps start with Core 0 selected and the checkbox off. At least one core always stays enabled, and switching it off restores all cores.
 - **Per-App Task Priority:** In the same dialog, choose `Idle`, `Below Normal`, `Normal`, `Above Normal` or `High` for the app's process priority (`Default` leaves it alone). The original priority is restored if you set it back to `Default`. `Realtime` is intentionally not offered.
 - **CS2 Region Selector:** Open **CS2 Regions...** in the manager window (or **CS2 Region Selector...** in the tray menu) to see a world map of Valve's official CS2 server regions (the Steam Datagram Relay network) with your current ping to each one. Click a marker, or tick its row in the list, to block that region (for example Dallas or a specific European city), then press **Apply changes**. Blocked regions show a red marker, and the list can be sorted by name, code, ping or status. See [CS2 Region Selector](#cs2-region-selector) below for how it works.
-- **NVIDIA-Only Display Filtering:** Only adjusts displays driven by an NVIDIA GPU via `nvapi64.dll`. Displays connected to integrated graphics (AMD/Intel iGPUs) are untouched.
+- **NVIDIA Display Filtering:** Digital Vibrance is only applied to displays driven by an NVIDIA GPU via `nvapi64.dll`. Displays connected to integrated graphics (AMD/Intel iGPUs) are untouched.
+- **AMD Radeon Support (dedicated GPUs only):** If a **dedicated** Radeon GPU is detected (through AMD's `atiadlxx.dll` display library), the same per-app level is also applied as **Saturation** on the displays connected to it: 0-100% is scaled onto the driver's saturation range (50% is roughly the stock value) and the previous value is restored when the app closes. Settings then shows an **Apply the vibrance level as Saturation** check box. AMD integrated graphics (iGPUs) are ignored and get no option. AMD's **Vivid Gaming** enhancement is not supported (see [AMD notes](#amd-notes)).
 - **Extended and Legacy NvAPI Support:** Uses the extended Digital Vibrance API and automatically falls back to the legacy API when the extended call fails (seen on some newer GPUs). Your 0-100% value is scaled onto whichever range the driver reports.
 - **System Tray Manager:** Double-click the tray icon (or right-click -> **Open / Manage list**) to add or remove `.exe` files from your watch list. Closing the window just hides it; the app keeps running in the tray, and the tray tooltip shows the current state (`Stock` or `Active (NN%)`).
 - **Smart File Picker Start Folder:** When you click **Add...**, the picker opens in the folder containing `cs2.exe` if Counter-Strike 2 is found (running process or any Steam library folder) and `cs2.exe` is not yet in your list. Otherwise it opens in the last folder you picked an `.exe` from.
 - **Check for Updates:** Open **Settings...** and press **Check for Updates...** to compare your installed version (shown in the manager window's title bar) with the latest script published on GitHub. If a newer version exists you are asked whether to download it; the script is syntax-checked, replaces the running copy (and the autostart copy, if there is one), and the app restarts itself. Optionally tick **Check for updates at startup** in Settings for a silent check shortly after launch. Under it, **Install updates automatically** (available only while the startup check is on) downloads and installs a newer version without asking, then restarts the app. It waits if a game with vibrance active is running and tries again at the next start.
 - **Single Instance:** Launching a second copy shows a notice instead of starting a duplicate.
-- **Self-Installing:** On first run the script saves a copy of itself to `%LOCALAPPDATA%\cs2tility` (downloading it when started with `irm | iex`), adds a **cs2tility** shortcut to your Desktop and shows a first-run window with three preselected check boxes (**Launch at Startup**, **Check for updates at startup** and **Install updates automatically**) that you confirm with **Continue**. You can change that later with **Launch at Startup** in Settings.
+- **Self-Installing:** On first run the script saves a copy of itself to `%LOCALAPPDATA%\cs2tility` (downloading it when started with `irm | iex`), adds a **cs2tility** shortcut to your Desktop and shows a welcome window with three check boxes (**Launch at Startup** and **Check for updates at startup** preselected, **Install updates automatically** off) that you confirm with **Continue**. The manager window then opens and asks whether cs2tility should find Counter-Strike 2 and add it for you; choose **No** to start with an empty list. You can change that later with **Launch at Startup** in Settings.
 - **Settings Window:** Open it from the tray menu (**Settings...**) or the **Settings...** button in the manager window. It holds **Launch at Startup**, **Check for updates at startup** (with **Install updates automatically** under it), the **Check for Updates...** button, the **Logging** level (`Disabled`, `Info` or `Debug`), an **Open config and logs folder** button (opens Explorer on `%LOCALAPPDATA%\cs2tility` with `config.json` selected) and a small **Uninstall...** button.
 - **Logging Levels:** `Disabled` writes no log. `Info` (default) records what the app does: apps detected and closed, vibrance changes, core and priority changes, list edits, update checks, Region Selector changes, install and uninstall steps and errors. `Debug` adds detailed diagnostics: the settings applied to each detected app, why a vibrance level was chosen, config saves, denied affinity/priority changes, update version comparison and environment details.
 - **Custom Tray Icon with Built-In Fallback:** Uses `cs2tility.png` (or `cs2tility.ico`) if found next to the script or in `%LOCALAPPDATA%\cs2tility\`. If none exists, it tries to download `cs2tility.png` from the root of this repository into `%LOCALAPPDATA%\cs2tility\`. If that fails (for example, when offline), it falls back to a small icon embedded in the script, so no external image file is required.
@@ -113,6 +114,7 @@ All configuration and diagnostic logs are stored in `%LOCALAPPDATA%\cs2tility\`:
 - **`config.json`**: Stores your watched applications list and their settings. Changes made in the manager window are saved automatically. Fields:
   - `TargetLevel` (default `100`): the default vibrance level given to newly added apps, and to apps from older configs that have no level of their own. You can edit it (0–100) in any text editor and restart the app.
   - `AutoCheckUpdates` (default `false`): whether to check GitHub for a new version shortly after startup (the **Check for updates at startup** option in Settings).
+  - `AmdEnabled` (default `true`): apply the level as Saturation on a dedicated AMD GPU (only used when one is detected).
   - `AutoUpdate` (default `false`): install updates found by the startup check without asking. Only used while `AutoCheckUpdates` is `true`.
   - `LogLevel` (default `Info`): `Disabled`, `Info` or `Debug` (the **Logging** drop-down in Settings).
   - `FirstRunDone`: set to `true` once the first-run setup (local copy, Desktop shortcut, startup question) has been done. Set it to `false` to be asked again.
@@ -191,14 +193,24 @@ Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $
 
 ---
 
+## AMD notes
+
+- Only a **dedicated** Radeon GPU is used. The driver's own adapter type decides; if it cannot say, the model name is used (for example `Radeon RX ...`). Integrated graphics such as `AMD Radeon(TM) Graphics` or `Radeon 780M` are ignored, and Settings does not show the AMD option for them.
+- AMD has no "Digital Vibrance" setting, so the level is applied as the display's **Saturation** (AMD Display Library, the same setting as *Custom Color > Saturation* in Radeon Software). 100% is the driver's maximum saturation, so use the slider with care.
+- **Vivid Gaming** is not available: AMD only exposes it through its newer ADLX interface, which this script does not use.
+- If you also use NVIDIA, both GPUs are handled at the same time.
+- Check `cs2tility_log.txt` (log level **Debug**) for the line starting `AMD detection:` to see what was found.
+
+---
+
 ## Requirements
 
 - **OS:** Windows 10 or Windows 11 (64-bit)
 - **PowerShell:** Windows PowerShell 5.1 or newer (built into Windows)
-- **Hardware:** NVIDIA GPU with NVIDIA display drivers installed (`nvapi64.dll`)
+- **Hardware:** NVIDIA GPU with NVIDIA display drivers installed (`nvapi64.dll`), and/or a dedicated AMD Radeon GPU with AMD display drivers installed (Saturation control)
 
 ---
 
 ## Publishing a New Version (for maintainers)
 
-The updater reads the version number from the `$script:AppVersion = 'x.y.z'` line near the top of `cs2tility.ps1` on the `main` branch. Before you push a new copy to GitHub, increase that number (for example `3.3.1` -> `3.4.0`). Installed copies only offer an update when the published version is higher than their own.
+The updater reads the version number from the `$script:AppVersion = 'x.y.z'` line near the top of `cs2tility.ps1` on the `main` branch. Before you push a new copy to GitHub, increase that number (for example `3.4.1` -> `3.5.0`). Installed copies only offer an update when the published version is higher than their own.
