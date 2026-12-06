@@ -14,6 +14,8 @@
   - Tray icon: double-click (or right-click > Open) to manage the list.
   - Config + log: %LOCALAPPDATA%\NVVibrance\ (config.json, vibrance_log.txt)
   - Optional custom icon: put vibrance.png (or vibrance.ico) next to this script or in %LOCALAPPDATA%\NVVibrance\.
+  - Updates: tray menu > "Check for Updates..." compares $script:AppVersion (below) with the copy on GitHub.
+    When you publish a new copy, bump $script:AppVersion in it so existing installs see the update.
 #>
 
 # ---------- Single instance ----------
@@ -257,6 +259,7 @@ public static class NvVibrance
 [Win32Console]::Hide()
 
 # ---------- Paths / config ----------
+$script:AppVersion = '2.0.0'   # bump this when you publish a new copy to GitHub
 $script:RepoUrl    = 'https://raw.githubusercontent.com/ranalli/autoVibrance-Nvidia/main/NVVibranceMonitor.ps1'
 $script:IconUrl    = 'https://raw.githubusercontent.com/ranalli/autoVibrance-Nvidia/refs/heads/main/vibrance.ico'
 $script:AppDir     = Join-Path $env:LOCALAPPDATA 'NVVibrance'
@@ -287,12 +290,13 @@ function Write-Log([string]$Message) {
 $script:PriorityValues = @('Default', 'Idle', 'BelowNormal', 'Normal', 'AboveNormal', 'High')
 
 function Load-Config {
-    $cfg = [pscustomobject]@{ TargetLevel = 100; LastPickDir = ''; Apps = @() }
+    $cfg = [pscustomobject]@{ TargetLevel = 100; LastPickDir = ''; AutoCheckUpdates = $false; Apps = @() }
     if (Test-Path $script:ConfigPath) {
         try {
             $raw = Get-Content $script:ConfigPath -Raw | ConvertFrom-Json
             if ($null -ne $raw.TargetLevel) { $cfg.TargetLevel = [int]$raw.TargetLevel }
             if ($raw.LastPickDir) { $cfg.LastPickDir = [string]$raw.LastPickDir }
+            if ($null -ne $raw.AutoCheckUpdates) { $cfg.AutoCheckUpdates = [bool]$raw.AutoCheckUpdates }
             $loadedApps = @()
             foreach ($item in @($raw.Apps)) {
                 if ($item -and $item.Name) {
@@ -366,6 +370,83 @@ function Set-Startup([bool]$Enable) {
         $lnk.Save()
     } elseif (Test-Path $script:StartupLnk) {
         Remove-Item $script:StartupLnk -Force
+    }
+}
+
+# ---------- Update check (downloads the published script from GitHub) ----------
+function Restart-App([string]$ScriptPath) {
+    # Same clean-up as Exit, then start the new copy once the single-instance mutex is released
+    $script:Exiting = $true
+    $script:Timer.Stop()
+    $script:SliderTimer.Stop()
+    Save-Config
+    if ($script:Active) { Set-Vibrance $false; $script:Active = $false; $script:AppliedLevel = $null }
+    try { $script:Mutex.ReleaseMutex() } catch { }
+    $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    Start-Process -FilePath $psExe -WindowStyle Hidden -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f $ScriptPath)
+    $script:Tray.Visible = $false
+    $script:Tray.Dispose()
+    $form.Close()
+    [System.Windows.Forms.Application]::Exit()
+}
+
+function Check-ForUpdate([bool]$Silent = $false) {
+    $tmp = Join-Path $script:AppDir 'NVVibranceMonitor.update.tmp'
+    $prevCursor = $form.Cursor
+    try {
+        if (-not $Silent) { $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor }
+        try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
+
+        # Query string defeats GitHub's short-lived raw-file cache
+        $url = '{0}?nocache={1}' -f $script:RepoUrl, [DateTime]::UtcNow.Ticks
+        Invoke-WebRequest -Uri $url -OutFile $tmp -UseBasicParsing -TimeoutSec 20 -ErrorAction Stop
+
+        $text = [System.IO.File]::ReadAllText($tmp)
+        $m = [regex]::Match($text, '(?m)^\s*\$script:AppVersion\s*=\s*''(\d+(?:\.\d+){1,3})''')
+        if (-not $m.Success) { throw 'The published script has no version number.' }
+        $remoteVer = [version]$m.Groups[1].Value
+        $localVer = [version]$script:AppVersion
+
+        if ($remoteVer -le $localVer) {
+            Write-Log "Update check: up to date (v$localVer)."
+            if (-not $Silent) {
+                [void][System.Windows.Forms.MessageBox]::Show("You're up to date (version $localVer).", 'NV Vibrance Monitor')
+            }
+            return
+        }
+
+        # Never replace the running script with something that does not parse
+        $tokens = $null
+        $errs = $null
+        [void][System.Management.Automation.Language.Parser]::ParseFile($tmp, [ref]$tokens, [ref]$errs)
+        if ($errs -and $errs.Count -gt 0) { throw 'The downloaded script failed a syntax check, so the update was skipped.' }
+
+        $ans = [System.Windows.Forms.MessageBox]::Show(
+            "A new version is available.`n`nInstalled: $localVer`nLatest: $remoteVer`n`nDownload it and restart now?",
+            'NV Vibrance Monitor - Update',
+            [System.Windows.Forms.MessageBoxButtons]::YesNo,
+            [System.Windows.Forms.MessageBoxIcon]::Question)
+        if ($ans -ne [System.Windows.Forms.DialogResult]::Yes) { Write-Log "Update to v$remoteVer declined."; return }
+
+        # Replace the script that is running (or the AppData copy when started via irm | iex)
+        $primary = if ($PSCommandPath -and (Test-Path $PSCommandPath)) { $PSCommandPath } else { $script:LocalPs1 }
+        Copy-Item -Path $tmp -Destination $primary -Force -ErrorAction Stop
+        # Keep the autostart copy in step as well
+        if (($primary -ine $script:LocalPs1) -and (Test-Path $script:LocalPs1)) {
+            try { Copy-Item -Path $tmp -Destination $script:LocalPs1 -Force -ErrorAction Stop }
+            catch { Write-Log "Could not update startup copy: $($_.Exception.Message)" }
+        }
+        Write-Log "Updated v$localVer -> v$remoteVer ($primary). Restarting."
+        Remove-Item $tmp -Force -ErrorAction SilentlyContinue
+        Restart-App $primary
+    } catch {
+        Write-Log "Update check failed: $($_.Exception.Message)"
+        if (-not $Silent) {
+            [void][System.Windows.Forms.MessageBox]::Show("Update check failed:`n$($_.Exception.Message)", 'NV Vibrance Monitor')
+        }
+    } finally {
+        $form.Cursor = $prevCursor
+        Remove-Item $tmp -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -651,7 +732,7 @@ function Find-CS2Folder {
 
 # ---------- Manager window ----------
 $form = New-Object System.Windows.Forms.Form
-$form.Text = 'NV Vibrance Monitor'
+$form.Text = "NV Vibrance Monitor v$($script:AppVersion)"
 $form.Size = New-Object System.Drawing.Size(880, 520)
 $form.StartPosition = 'CenterScreen'
 $form.MinimumSize = New-Object System.Drawing.Size(720, 400)
@@ -1138,11 +1219,21 @@ $miStartup = New-Object System.Windows.Forms.ToolStripMenuItem('Launch at Startu
 $miStartup.CheckOnClick = $true
 $miStartup.Checked = Test-Startup
 [void]$menu.Items.Add($miStartup)
+$miUpdate = $menu.Items.Add('Check for Updates...')
+$miAutoUpdate = New-Object System.Windows.Forms.ToolStripMenuItem('Check for updates at startup')
+$miAutoUpdate.CheckOnClick = $true
+$miAutoUpdate.Checked = [bool]$script:Config.AutoCheckUpdates
+[void]$menu.Items.Add($miAutoUpdate)
 [void]$menu.Items.Add('-')
 $miExit = $menu.Items.Add('Exit')
 $script:Tray.ContextMenuStrip = $menu
 
 $miOpen.Add_Click($showManager)
+$miUpdate.Add_Click({ Check-ForUpdate $false })
+$miAutoUpdate.Add_Click({
+    $script:Config.AutoCheckUpdates = $miAutoUpdate.Checked
+    Save-Config
+})
 $script:Tray.Add_DoubleClick($showManager)
 $miStartup.Add_Click({
     try { Set-Startup $miStartup.Checked }
@@ -1173,6 +1264,17 @@ Refresh-List
 Write-Log "Started. Watching $(@($script:Config.Apps).Count) app(s)."
 Check-Apps
 $script:Timer.Start()
+
+# Optional silent update check shortly after startup (tray menu > Check for updates at startup)
+if ([bool]$script:Config.AutoCheckUpdates) {
+    $script:UpdateTimer = New-Object System.Windows.Forms.Timer
+    $script:UpdateTimer.Interval = 15000
+    $script:UpdateTimer.Add_Tick({
+        $script:UpdateTimer.Stop()
+        Check-ForUpdate $true
+    })
+    $script:UpdateTimer.Start()
+}
 
 try {
     [System.Windows.Forms.Application]::Run()
