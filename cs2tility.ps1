@@ -341,7 +341,7 @@ public static class RegionPinger
 [Win32Console]::Hide()
 
 # ---------- Paths / config ----------
-$script:AppVersion = '3.3.0'   # bump this when you publish a new copy to GitHub
+$script:AppVersion = '3.3.1'   # bump this when you publish a new copy to GitHub
 $script:RepoUrl    = 'https://raw.githubusercontent.com/ranalli/cs2tility/main/cs2tility.ps1'
 $script:IconUrl    = 'https://raw.githubusercontent.com/ranalli/cs2tility/main/cs2tility.png'
 $script:AppDir     = Join-Path $env:LOCALAPPDATA 'cs2tility'
@@ -554,6 +554,62 @@ function Set-DesktopShortcut([bool]$Enable) {
     }
 }
 
+# First-run window: three options, all preselected, confirmed with Continue
+function Show-FirstRunDialog {
+    $d = New-Object System.Windows.Forms.Form
+    $d.Text = 'cs2tility - Welcome'
+    $d.FormBorderStyle = 'FixedDialog'
+    $d.ControlBox = $false
+    $d.MinimizeBox = $false
+    $d.MaximizeBox = $false
+    $d.StartPosition = 'CenterScreen'
+    $d.TopMost = $true
+    $d.ClientSize = New-Object System.Drawing.Size(420, 244)
+    try { $d.Icon = $script:Tray.Icon } catch { }
+
+    $lbl = New-Object System.Windows.Forms.Label
+    $lbl.Text = "cs2tility was saved to:`n$($script:AppDir)`nand a shortcut was added to your Desktop.`n`nChoose your first-run settings (you can change them later in Settings):"
+    $lbl.AutoSize = $false
+    $lbl.Size = New-Object System.Drawing.Size(392, 78)
+    $lbl.Location = New-Object System.Drawing.Point(14, 12)
+
+    $c1 = New-Object System.Windows.Forms.CheckBox
+    $c1.Text = 'Launch at Startup'
+    $c1.AutoSize = $true
+    $c1.Checked = $true
+    $c1.Location = New-Object System.Drawing.Point(20, 98)
+
+    $c2 = New-Object System.Windows.Forms.CheckBox
+    $c2.Text = 'Check for updates at startup'
+    $c2.AutoSize = $true
+    $c2.Checked = $true
+    $c2.Location = New-Object System.Drawing.Point(20, 128)
+
+    $c3 = New-Object System.Windows.Forms.CheckBox
+    $c3.Text = 'Install updates automatically'
+    $c3.AutoSize = $true
+    $c3.Checked = $true
+    $c3.Location = New-Object System.Drawing.Point(44, 158)
+
+    $c2.Add_CheckedChanged({
+        $c3.Enabled = $c2.Checked
+        if (-not $c2.Checked) { $c3.Checked = $false }
+    })
+
+    $btn = New-Object System.Windows.Forms.Button
+    $btn.Text = 'Continue'
+    $btn.Size = New-Object System.Drawing.Size(110, 30)
+    $btn.Location = New-Object System.Drawing.Point(296, 198)
+    $btn.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    $d.AcceptButton = $btn
+
+    $d.Controls.AddRange(@($lbl, $c1, $c2, $c3, $btn))
+    [void]$d.ShowDialog()
+    $result = [pscustomobject]@{ Startup = $c1.Checked; CheckUpdates = $c2.Checked; AutoUpdate = ($c2.Checked -and $c3.Checked) }
+    $d.Dispose()
+    return $result
+}
+
 # First run: save a local copy, add the Desktop shortcut and ask about Launch at Startup (asked only once)
 function Invoke-FirstRun {
     if ([bool]$script:Config.FirstRunDone) { return }
@@ -566,44 +622,19 @@ function Invoke-FirstRun {
         if (-not (Test-Path $script:DesktopLnk)) { Set-DesktopShortcut $true }
     } catch { Write-Log "First run: Desktop shortcut failed: $($_.Exception.Message)" }
 
-    if (-not (Test-Startup)) {
-        $ans = [System.Windows.Forms.MessageBox]::Show(
-            "cs2tility is installed in:`n$($script:AppDir)`n`nA shortcut was added to your Desktop.`n`nDo you want cs2tility to launch automatically when you sign in to Windows?`n(You can change this later in Settings.)",
-            'cs2tility - Welcome',
-            [System.Windows.Forms.MessageBoxButtons]::YesNo,
-            [System.Windows.Forms.MessageBoxIcon]::Question)
-        if ($ans -eq [System.Windows.Forms.DialogResult]::Yes) {
-            try { Set-Startup $true }
-            catch {
-                Write-Log "First run: Launch at Startup failed: $($_.Exception.Message)"
-                [void][System.Windows.Forms.MessageBox]::Show("Could not enable Launch at Startup:`n$($_.Exception.Message)", 'cs2tility')
-            }
-        } else {
-            Write-Log 'First run: Launch at Startup declined.'
+    $choice = Show-FirstRunDialog
+    if ($choice.Startup -and -not (Test-Startup)) {
+        try { Set-Startup $true }
+        catch {
+            Write-Log "First run: Launch at Startup failed: $($_.Exception.Message)"
+            [void][System.Windows.Forms.MessageBox]::Show("Could not enable Launch at Startup:`n$($_.Exception.Message)", 'cs2tility')
         }
+    } elseif (-not $choice.Startup) {
+        Write-Log 'First run: Launch at Startup declined.'
     }
-    if (-not [bool]$script:Config.AutoCheckUpdates) {
-        $ansU = [System.Windows.Forms.MessageBox]::Show(
-            "Do you want cs2tility to check for updates when it starts?",
-            'cs2tility - Welcome',
-            [System.Windows.Forms.MessageBoxButtons]::YesNo,
-            [System.Windows.Forms.MessageBoxIcon]::Question)
-        if ($ansU -eq [System.Windows.Forms.DialogResult]::Yes) {
-            $script:Config.AutoCheckUpdates = $true
-            Write-Log 'First run: check for updates at startup enabled.'
-        }
-    }
-    if ([bool]$script:Config.AutoCheckUpdates -and -not [bool]$script:Config.AutoUpdate) {
-        $ansA = [System.Windows.Forms.MessageBox]::Show(
-            "Do you want updates to be installed automatically when one is found?`n`ncs2tility then restarts itself after downloading (it waits while a game with vibrance active is running).",
-            'cs2tility - Welcome',
-            [System.Windows.Forms.MessageBoxButtons]::YesNo,
-            [System.Windows.Forms.MessageBoxIcon]::Question)
-        if ($ansA -eq [System.Windows.Forms.DialogResult]::Yes) {
-            $script:Config.AutoUpdate = $true
-            Write-Log 'First run: auto-update enabled.'
-        }
-    }
+    $script:Config.AutoCheckUpdates = [bool]$choice.CheckUpdates
+    $script:Config.AutoUpdate = ([bool]$choice.CheckUpdates -and [bool]$choice.AutoUpdate)
+    Write-Log "First run: launch at startup=$($choice.Startup), check for updates at startup=$($script:Config.AutoCheckUpdates), auto-update=$($script:Config.AutoUpdate)."
     $script:Config.FirstRunDone = $true
     Save-Config
 }
