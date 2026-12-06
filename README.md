@@ -31,7 +31,7 @@ A lightweight Windows system tray utility for Counter-Strike 2 and other games. 
 
 ### Option 1: Run from PowerShell (Recommended)
 
-Open **PowerShell** (or **Windows Terminal**) and run:
+Open **PowerShell** (or **Windows Terminal**) and copy/paste the code below & press enter:
 
 ```powershell
 Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile -ExecutionPolicy Bypass -Command "irm ''https://raw.githubusercontent.com/ranalli/cs2tility/refs/heads/main/cs2tility.ps1'' | iex"'
@@ -42,7 +42,7 @@ exit
 
 ### Option 2: Download and Run Locally (Antivirus-Friendly Fallback)
 
-If your security software blocks in-memory `irm | iex` execution on new repositories, download the script to `%LOCALAPPDATA%\cs2tility` first and launch it normally:
+Open **PowerShell** (or **Windows Terminal**) and copy/paste the code below & press enter:
 
 ```powershell
 mkdir "$env:LOCALAPPDATA\cs2tility" -Force | Out-Null
@@ -50,21 +50,6 @@ irm "https://raw.githubusercontent.com/ranalli/cs2tility/refs/heads/main/cs2tili
 Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$env:LOCALAPPDATA\cs2tility\cs2tility.ps1`""
 ```
 
-### Option 3: Install with the MSI (adds a Desktop shortcut)
-
-Download `cs2tility-<version>.msi` from the [Releases](https://github.com/ranalli/cs2tility/releases) page and double-click it. There is no installer wizard; it just installs.
-
-- **Per-user, no administrator rights needed.**
-- Installs `cs2tility.ps1` to `%LOCALAPPDATA%\cs2tility` (the same folder the app keeps its settings in, so **Launch at Startup** and **Check for Updates...** work on that single copy).
-- Adds a **cs2tility** shortcut to your **Desktop** and **Start Menu**. It runs the script with 64-bit PowerShell, hidden, and the app appears in the system tray.
-- Silent install: `msiexec /i cs2tility-<version>.msi /qn`
-- Uninstall from **Settings > Apps > Installed apps**, or `msiexec /x cs2tility-<version>.msi /qn`. This removes the script, the shortcuts and the Startup shortcut, but keeps your `config.json` and logs.
-- Exit the app (tray icon > **Exit**) before installing a newer MSI or uninstalling, so the script file is not in use.
-- The MSI is not code-signed, so Windows SmartScreen may show an "unknown publisher" warning. Choose **More info** > **Run anyway**.
-- Region Selector firewall rules are not removed by the Windows uninstaller. Use **Settings > Uninstall...** inside the app (it offers to remove them), or see [Uninstall](#uninstall) step 1.
-- The first time the app runs it also asks whether to launch at startup; the Desktop shortcut from the MSI is kept as is.
-
----
 
 ## Usage
 
@@ -178,7 +163,7 @@ Firewall rules created by the Region Selector keep their `CS2RegionPicker_*` nam
 
 ## Uninstall
 
-**Easiest:** open **Settings...** and press the small **Uninstall...** button at the bottom left. You must type `DELETE` to confirm, then choose whether to **keep your config and logs** or **delete everything**. It restores your stock vibrance, offers to remove any CS2 region blocks (administrator approval), removes the Startup, Desktop and Start Menu shortcuts, closes the app and deletes its files (and uninstalls the MSI entry if it was installed from the MSI). A copy of the script you started from somewhere else, such as Downloads, is left for you to delete.
+**Easiest:** open **Settings...** and press the small **Uninstall...** button at the bottom left. You must type `DELETE` to confirm, then choose whether to **keep your config and logs** or **delete everything**. It restores your stock vibrance, offers to remove any CS2 region blocks (administrator approval), removes the Startup, Desktop and Start Menu shortcuts, closes the app and deletes its files. A copy of the script you started from somewhere else, such as Downloads, is left for you to delete.
 
 **Manual / command-line alternative:**
 
@@ -214,13 +199,4 @@ Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $
 
 ## Publishing a New Version (for maintainers)
 
-The updater reads the version number from the `$script:AppVersion = 'x.y.z'` line near the top of `cs2tility.ps1` on the `main` branch. Before you push a new copy to GitHub, increase that number (for example `3.1.0` -> `3.2.0`). Installed copies only offer an update when the published version is higher than their own.
-
-### Building the MSI
-
-The installer is defined in `installer/Package.wxs` (WiX Toolset v5) and built by `installer/build.ps1`, which reads the version from `$script:AppVersion` in `cs2tility.ps1`.
-
-- **Locally (Windows):** install the [.NET SDK](https://dotnet.microsoft.com/download), then run `.\installer\build.ps1`. It installs the WiX tool if needed and writes `installer\out\cs2tility-<version>.msi`.
-- **On GitHub:** the `Build MSI` workflow (`.github/workflows/build-msi.yml`) builds it on a Windows runner. Run it from the **Actions** tab, or push a tag such as `v3.1.0` to build the MSI and attach it to the release automatically.
-
-Keep `installer/cs2tility.ico` in the repository; it is the icon used by the shortcuts. The `UpgradeCode` in `Package.wxs` must never change, so newer MSIs upgrade older ones in place.
+The updater reads the version number from the `$script:AppVersion = 'x.y.z'` line near the top of `cs2tility.ps1` on the `main` branch. Before you push a new copy to GitHub, increase that number (for example `3.2.1` -> `3.3.0`). Installed copies only offer an update when the published version is higher than their own.
