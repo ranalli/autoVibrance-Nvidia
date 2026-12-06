@@ -17,9 +17,11 @@ A lightweight Windows system tray utility for Counter-Strike 2 and other games. 
 - **Extended and Legacy NvAPI Support:** Uses the extended Digital Vibrance API and automatically falls back to the legacy API when the extended call fails (seen on some newer GPUs). Your 0-100% value is scaled onto whichever range the driver reports.
 - **System Tray Manager:** Double-click the tray icon (or right-click -> **Open / Manage list**) to add or remove `.exe` files from your watch list. Closing the window just hides it; the app keeps running in the tray, and the tray tooltip shows the current state (`Stock` or `Active (NN%)`).
 - **Smart File Picker Start Folder:** When you click **Add...**, the picker opens in the folder containing `cs2.exe` if Counter-Strike 2 is found (running process or any Steam library folder) and `cs2.exe` is not yet in your list. Otherwise it opens in the last folder you picked an `.exe` from.
-- **Check for Updates:** Right-click the tray icon and choose **Check for Updates...** to compare your installed version (shown in the manager window's title bar) with the latest script published on GitHub. If a newer version exists you are asked whether to download it; the script is syntax-checked, replaces the running copy (and the autostart copy, if there is one), and the app restarts itself. Optionally tick **Check for updates at startup** for a silent check shortly after launch.
+- **Check for Updates:** Open **Settings...** and press **Check for Updates...** to compare your installed version (shown in the manager window's title bar) with the latest script published on GitHub. If a newer version exists you are asked whether to download it; the script is syntax-checked, replaces the running copy (and the autostart copy, if there is one), and the app restarts itself. Optionally tick **Check for updates at startup** in Settings for a silent check shortly after launch.
 - **Single Instance:** Launching a second copy shows a notice instead of starting a duplicate.
-- **Self-Installing Autostart:** Toggle **Launch at Startup** from the tray menu to save a local copy to `%LOCALAPPDATA%\cs2tility` and register a Windows Startup shortcut automatically.
+- **Self-Installing:** On first run the script saves a copy of itself to `%LOCALAPPDATA%\cs2tility` (downloading it when started with `irm | iex`), adds a **cs2tility** shortcut to your Desktop and asks once whether it should launch when you sign in to Windows. You can change that later with **Launch at Startup** in Settings.
+- **Settings Window:** Open it from the tray menu (**Settings...**) or the **Settings...** button in the manager window. It holds **Launch at Startup**, **Check for updates at startup**, the **Check for Updates...** button, the **Logging** level (`Disabled`, `Info` or `Debug`) and a small **Uninstall...** button.
+- **Logging Levels:** `Disabled` writes no log. `Info` (default) records what the app does: apps detected and closed, vibrance changes, core and priority changes, list edits, update checks, Region Selector changes, install and uninstall steps and errors. `Debug` adds detailed diagnostics: the settings applied to each detected app, why a vibrance level was chosen, config saves, denied affinity/priority changes, update version comparison and environment details.
 - **Custom Tray Icon with Built-In Fallback:** Uses `cs2tility.png` (or `cs2tility.ico`) if found next to the script or in `%LOCALAPPDATA%\cs2tility\`. If none exists, it tries to download `cs2tility.png` from the root of this repository into `%LOCALAPPDATA%\cs2tility\`. If that fails (for example, when offline), it falls back to a small icon embedded in the script, so no external image file is required.
 - **Safe Restoration:** Automatically restores your stock vibrance level when exiting the tray app or logging off Windows.
 
@@ -29,7 +31,7 @@ A lightweight Windows system tray utility for Counter-Strike 2 and other games. 
 
 ### Option 1: Run from PowerShell (Recommended)
 
-Open **PowerShell** (or **Windows Terminal**) and copy/paste the line below into powershell:
+Open **PowerShell** (or **Windows Terminal**) and run:
 
 ```powershell
 Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile -ExecutionPolicy Bypass -Command "irm ''https://raw.githubusercontent.com/ranalli/cs2tility/refs/heads/main/cs2tility.ps1'' | iex"'
@@ -38,15 +40,29 @@ exit
 
 > **Note:** Avoid running `irm | iex` from the `Win + R` Run dialog. Launching PowerShell commands directly from Windows Explorer (`Win + R`) triggers strict behavioral heuristics in antivirus tools like ESET (`PowerShell/Runner.E`). Running from an open PowerShell terminal avoids this.
 
-### Option 2: Download and Run Locally (Antivirus-Friendly Fallback) 
+### Option 2: Download and Run Locally (Antivirus-Friendly Fallback)
 
-If your security software blocks in-memory `irm | iex` execution on new repositories, download the script to `%LOCALAPPDATA%\cs2tility` using the following. Copy/paste the code below into powershell:
+If your security software blocks in-memory `irm | iex` execution on new repositories, download the script to `%LOCALAPPDATA%\cs2tility` first and launch it normally:
 
 ```powershell
 mkdir "$env:LOCALAPPDATA\cs2tility" -Force | Out-Null
 irm "https://raw.githubusercontent.com/ranalli/cs2tility/refs/heads/main/cs2tility.ps1" -OutFile "$env:LOCALAPPDATA\cs2tility\cs2tility.ps1"
 Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$env:LOCALAPPDATA\cs2tility\cs2tility.ps1`""
 ```
+
+### Option 3: Install with the MSI (adds a Desktop shortcut)
+
+Download `cs2tility-<version>.msi` from the [Releases](https://github.com/ranalli/cs2tility/releases) page and double-click it. There is no installer wizard; it just installs.
+
+- **Per-user, no administrator rights needed.**
+- Installs `cs2tility.ps1` to `%LOCALAPPDATA%\cs2tility` (the same folder the app keeps its settings in, so **Launch at Startup** and **Check for Updates...** work on that single copy).
+- Adds a **cs2tility** shortcut to your **Desktop** and **Start Menu**. It runs the script with 64-bit PowerShell, hidden, and the app appears in the system tray.
+- Silent install: `msiexec /i cs2tility-<version>.msi /qn`
+- Uninstall from **Settings > Apps > Installed apps**, or `msiexec /x cs2tility-<version>.msi /qn`. This removes the script, the shortcuts and the Startup shortcut, but keeps your `config.json` and logs.
+- Exit the app (tray icon > **Exit**) before installing a newer MSI or uninstalling, so the script file is not in use.
+- The MSI is not code-signed, so Windows SmartScreen may show an "unknown publisher" warning. Choose **More info** > **Run anyway**.
+- Region Selector firewall rules are not removed by the Windows uninstaller. Use **Settings > Uninstall...** inside the app (it offers to remove them), or see [Uninstall](#uninstall) step 1.
+- The first time the app runs it also asks whether to launch at startup; the Desktop shortcut from the MSI is kept as is.
 
 ---
 
@@ -66,8 +82,7 @@ Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -Wind
    - **Cores / Priority...** (or double-click a row): choose exactly which cores the app may *not* use, tick **Disable the unticked cores while the app runs** to activate them, and set the process priority. Select several apps first to apply the same settings to all of them.
 5. To remove apps, select them and click **Remove** (or press `Delete`).
 6. Optional: click **CS2 Regions...** to block CS2 server regions you do not want to be matched into (see [CS2 Region Selector](#cs2-region-selector)).
-7. Right-click the tray icon and choose **Check for Updates...** whenever you want to see if a new version has been published.
-8. Right-click the tray icon and check **Launch at Startup** if you want the monitor to start automatically with Windows.
+7. Right-click the tray icon and choose **Settings...** (or click **Settings...** in the manager window) to turn **Launch at Startup** on or off, check for updates, or change the logging level.
 
 > **Note:** Changing CPU affinity or priority can be denied for protected or anti-cheat processes unless the script is run elevated. Such failures are ignored silently and do not affect the vibrance feature.
 
@@ -111,12 +126,14 @@ All configuration and diagnostic logs are stored in `%LOCALAPPDATA%\cs2tility\`:
 
 - **`config.json`**: Stores your watched applications list and their settings. Changes made in the manager window are saved automatically. Fields:
   - `TargetLevel` (default `100`): the default vibrance level given to newly added apps, and to apps from older configs that have no level of their own. You can edit it (0–100) in any text editor and restart the app.
-  - `AutoCheckUpdates` (default `false`): whether to check GitHub for a new version shortly after startup (the **Check for updates at startup** tray option).
+  - `AutoCheckUpdates` (default `false`): whether to check GitHub for a new version shortly after startup (the **Check for updates at startup** option in Settings).
+  - `LogLevel` (default `Info`): `Disabled`, `Info` or `Debug` (the **Logging** drop-down in Settings).
+  - `FirstRunDone`: set to `true` once the first-run setup (local copy, Desktop shortcut, startup question) has been done. Set it to `false` to be asked again.
   - `LastPickDir`: the last folder you picked an `.exe` from, used as the file picker's start folder.
   - `Apps`: the watch list. Each entry has `Name` (process name without `.exe`), `Path`, `Vibrance` (`true`/`false`), `VibranceLevel` (`0`-`100`), `DisabledCores` (list of logical core numbers to disable, starting at `0`), `CoresEnabled` (`true`/`false`: whether those cores are actually disabled) and `Priority` (`Default`, `Idle`, `BelowNormal`, `Normal`, `AboveNormal` or `High`). Older configs with a `DisableCore0` flag or a `DisabledCores` list but no `CoresEnabled` are converted automatically.
 - **`sdr_config.json`**: Cached copy of Valve's CS2 server list used by the Region Selector (refreshed after 12 hours or with **Reload server list**).
-- **`cs2tility_log.txt`**: Logs GPU detection, display updates, per-app level changes, core/affinity changes, priority changes, Region Selector changes, and any NvAPI errors (automatically rotated at 1 MB).
-- **`cs2tility.ps1`**: Local copy saved automatically when **Launch at Startup** is enabled.
+- **`cs2tility_log.txt`**: The log, as set by the **Logging** level (see above). It is rotated automatically at 1 MB.
+- **`cs2tility.ps1`**: The installed copy of the script, saved on first run.
 
 Example `config.json`:
 
@@ -161,6 +178,10 @@ Firewall rules created by the Region Selector keep their `CS2RegionPicker_*` nam
 
 ## Uninstall
 
+**Easiest:** open **Settings...** and press the small **Uninstall...** button at the bottom left. You must type `DELETE` to confirm, then choose whether to **keep your config and logs** or **delete everything**. It restores your stock vibrance, offers to remove any CS2 region blocks (administrator approval), removes the Startup, Desktop and Start Menu shortcuts, closes the app and deletes its files (and uninstalls the MSI entry if it was installed from the MSI). A copy of the script you started from somewhere else, such as Downloads, is left for you to delete.
+
+**Manual / command-line alternative:**
+
 1. **Remove any CS2 region blocks first (only if you used the Region Selector).** Firewall rules are not deleted along with the app. In the app, open **CS2 Regions...**, click **Unblock all**, then **Apply changes**. Or run this in an **administrator** PowerShell:
 
    ```powershell
@@ -179,7 +200,7 @@ Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $
 > - If the app was force-closed while vibrance was boosted, it could not restore your stock level. Reset it in **NVIDIA Control Panel** > **Adjust desktop color settings** (or reboot) if the colors still look too saturated.
 > - Any CPU core or priority changes the app made only last for the running game and are gone once that game restarts.
 
-**Prefer to do it by hand?** Remove any region blocks (step 1), right-click the tray icon and untick **Launch at Startup**, choose **Exit**, then delete the `%LOCALAPPDATA%\cs2tility` folder.
+**Prefer to do it by hand?** Remove any region blocks (step 1), open **Settings...** and untick **Launch at Startup**, choose **Exit** from the tray menu, then delete the `%LOCALAPPDATA%\cs2tility` folder.
 
 ---
 
@@ -193,4 +214,13 @@ Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $
 
 ## Publishing a New Version (for maintainers)
 
-The updater reads the version number from the `$script:AppVersion = 'x.y.z'` line near the top of `cs2tility.ps1` on the `main` branch. Before you push a new copy to GitHub, increase that number (for example `3.0.0` -> `3.1.0`). Installed copies only offer an update when the published version is higher than their own.
+The updater reads the version number from the `$script:AppVersion = 'x.y.z'` line near the top of `cs2tility.ps1` on the `main` branch. Before you push a new copy to GitHub, increase that number (for example `3.1.0` -> `3.2.0`). Installed copies only offer an update when the published version is higher than their own.
+
+### Building the MSI
+
+The installer is defined in `installer/Package.wxs` (WiX Toolset v5) and built by `installer/build.ps1`, which reads the version from `$script:AppVersion` in `cs2tility.ps1`.
+
+- **Locally (Windows):** install the [.NET SDK](https://dotnet.microsoft.com/download), then run `.\installer\build.ps1`. It installs the WiX tool if needed and writes `installer\out\cs2tility-<version>.msi`.
+- **On GitHub:** the `Build MSI` workflow (`.github/workflows/build-msi.yml`) builds it on a Windows runner. Run it from the **Actions** tab, or push a tag such as `v3.1.0` to build the MSI and attach it to the release automatically.
+
+Keep `installer/cs2tility.ico` in the repository; it is the icon used by the shortcuts. The `UpgradeCode` in `Package.wxs` must never change, so newer MSIs upgrade older ones in place.
