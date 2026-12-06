@@ -50,6 +50,10 @@ Start-Process powershell -ArgumentList '-NoProfile -ExecutionPolicy Bypass -Wind
 
 ## Usage
 
+![NV Vibrance Monitor manager window with the Cores & Priority dialog open](screenshots/manager-window.png)
+
+*The manager window with the **Cores / Priority...** dialog open for `cs2.exe`.*
+
 1. Once launched, look for the **NV Vibrance Monitor** icon in your Windows system tray (near the clock).
 2. **Double-click** the tray icon (or right-click and choose **Open / Manage list**) to open the manager window.
 3. Click **Add...** and select any `.exe` files you want to trigger Digital Vibrance (for example, `cs2.exe`, `VALORANT-Win64-Shipping.exe`, or `javaw.exe`). New apps start with **Vibrance** on at `100%`.
