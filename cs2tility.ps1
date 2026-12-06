@@ -341,7 +341,7 @@ public static class RegionPinger
 [Win32Console]::Hide()
 
 # ---------- Paths / config ----------
-$script:AppVersion = '3.4.1'   # bump this when you publish a new copy to GitHub
+$script:AppVersion = '3.5.0'   # bump this when you publish a new copy to GitHub
 $script:RepoUrl    = 'https://raw.githubusercontent.com/ranalli/cs2tility/main/cs2tility.ps1'
 $script:IconUrl    = 'https://raw.githubusercontent.com/ranalli/cs2tility/main/cs2tility.png'
 $script:AppDir     = Join-Path $env:LOCALAPPDATA 'cs2tility'
@@ -2375,7 +2375,7 @@ $btnSettings.Location = New-Object System.Drawing.Point(514, 366)
 $btnSettings.Anchor = 'Bottom,Left'
 
 $lblHint = New-Object System.Windows.Forms.Label
-$lblHint.Text = 'Click a checkbox to toggle it. Double-click a row to edit cores and priority.'
+$lblHint.Text = 'Click a checkbox to toggle it. Double-click Level for a slider, or a row for cores and priority.'
 $lblHint.ForeColor = [System.Drawing.SystemColors]::GrayText
 $lblHint.AutoSize = $false
 $lblHint.TextAlign = 'MiddleRight'
@@ -2692,6 +2692,81 @@ $list.Add_MouseDown({
     Check-Apps
 })
 
+# Small dialog with a slider for one app's vibrance level. Returns the chosen level, or $null when cancelled.
+function Show-VibranceDialog([string]$Title, [int]$Level) {
+    $d = New-Object System.Windows.Forms.Form
+    $d.Text = "Vibrance level - $Title"
+    $d.FormBorderStyle = 'FixedDialog'
+    $d.MinimizeBox = $false
+    $d.MaximizeBox = $false
+    $d.StartPosition = 'CenterParent'
+    $d.ShowInTaskbar = $false
+    $d.Icon = $form.Icon
+    $d.ClientSize = New-Object System.Drawing.Size(400, 130)
+
+    $t = New-Object System.Windows.Forms.TrackBar
+    $t.Minimum = 0
+    $t.Maximum = 100
+    $t.TickFrequency = 10
+    $t.SmallChange = 1
+    $t.LargeChange = 10
+    $t.Value = [Math]::Max(0, [Math]::Min(100, $Level))
+    $t.Size = New-Object System.Drawing.Size(310, 45)
+    $t.Location = New-Object System.Drawing.Point(12, 20)
+
+    $v = New-Object System.Windows.Forms.Label
+    $v.AutoSize = $false
+    $v.TextAlign = 'MiddleLeft'
+    $v.Font = New-Object System.Drawing.Font($d.Font.FontFamily, 12, [System.Drawing.FontStyle]::Bold)
+    $v.Text = "$($t.Value)%"
+    $v.Size = New-Object System.Drawing.Size(66, 30)
+    $v.Location = New-Object System.Drawing.Point(326, 28)
+    $t.Add_ValueChanged({ $v.Text = "$($t.Value)%" })
+
+    $ok = New-Object System.Windows.Forms.Button
+    $ok.Text = 'OK'
+    $ok.Size = New-Object System.Drawing.Size(90, 28)
+    $ok.Location = New-Object System.Drawing.Point(206, 84)
+    $ok.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    $cancel = New-Object System.Windows.Forms.Button
+    $cancel.Text = 'Cancel'
+    $cancel.Size = New-Object System.Drawing.Size(90, 28)
+    $cancel.Location = New-Object System.Drawing.Point(302, 84)
+    $cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $d.AcceptButton = $ok
+    $d.CancelButton = $cancel
+    $d.Controls.AddRange(@($t, $v, $ok, $cancel))
+
+    $res = $d.ShowDialog($form)
+    $val = [int]$t.Value
+    $d.Dispose()
+    if ($res -eq [System.Windows.Forms.DialogResult]::OK) { return $val }
+    return $null
+}
+
+# Double-click on the Level column: slider dialog for that app (all selected apps if it is part of the selection)
+function Edit-LevelForItem($Item) {
+    $name = [string]$Item.Tag
+    $names = @($name)
+    if ($Item.Selected -and $list.SelectedItems.Count -gt 1) { $names = @($list.SelectedItems | ForEach-Object { [string]$_.Tag }) }
+    $first = @($script:Config.Apps) | Where-Object { ([string]$_.Name) -ieq $name } | Select-Object -First 1
+    if (-not $first) { return }
+    $title = if ($names.Count -gt 1) { "$($names.Count) apps" } else { "$name.exe" }
+    $new = Show-VibranceDialog $title ([int]$first.VibranceLevel)
+    if ($null -eq $new) { return }
+    foreach ($a in @($script:Config.Apps)) {
+        if ($names -contains ([string]$a.Name)) { $a.VibranceLevel = [int]$new }
+    }
+    foreach ($it in @($list.Items)) {
+        if ($names -contains ([string]$it.Tag)) { $it.SubItems[1].Text = "$new%" }
+    }
+    Write-Log "Vibrance level set to $new% for: $($names -join ', ')"
+    $list.Invalidate()
+    Update-SliderState
+    Save-Config
+    try { Check-Apps } catch { Write-Log "Level apply error: $($_.Exception.Message)" }
+}
+
 # ----- Double-click a row (outside the checkbox columns) to edit cores + priority -----
 $list.Add_MouseDoubleClick({
     param($sender, $e)
@@ -2701,6 +2776,7 @@ $list.Add_MouseDoubleClick({
     $sub = $item.GetSubItemAt($e.X, $e.Y)
     $col = if ($sub) { $item.SubItems.IndexOf($sub) } else { -1 }
     if ($col -eq 0 -or $col -eq 2) { return }
+    if ($col -eq 1) { Edit-LevelForItem $item; return }
     Edit-SelectedCoresPriority
 })
 
