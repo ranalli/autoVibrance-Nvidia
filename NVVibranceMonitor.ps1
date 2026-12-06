@@ -5,7 +5,8 @@
   app's own level (0-100%, set with the slider). When they all close, restores the driver's
   stock (default) level.
   Per-app options in the list: a Vibrance on/off checkbox, a Vibrance level (slider under the
-  list) and a CPU Core 0 disable (Processor Affinity) checkbox.
+  list), a quick "Disable Core 0" checkbox, and a Cores / Priority dialog (double-click a row or
+  use the button) to disable any logical CPU core (Processor Affinity) and set the process priority.
   If several vibrance-enabled apps run at once, the one in the foreground wins; otherwise the
   highest level among them is used.
 
@@ -283,6 +284,8 @@ function Write-Log([string]$Message) {
     } catch { }
 }
 
+$script:PriorityValues = @('Default', 'Idle', 'BelowNormal', 'Normal', 'AboveNormal', 'High')
+
 function Load-Config {
     $cfg = [pscustomobject]@{ TargetLevel = 100; LastPickDir = ''; Apps = @() }
     if (Test-Path $script:ConfigPath) {
@@ -293,7 +296,17 @@ function Load-Config {
             $loadedApps = @()
             foreach ($item in @($raw.Apps)) {
                 if ($item -and $item.Name) {
-                    $disableC0 = if ($null -ne $item.DisableCore0) { [bool]$item.DisableCore0 } else { $false }
+                    # Cores to disable: the DisabledCores list, or migrate the older DisableCore0 flag
+                    $cores = @()
+                    if ($null -ne $item.DisabledCores) {
+                        foreach ($c in @($item.DisabledCores)) { if ($null -ne $c) { $cores += [int]$c } }
+                    } elseif ($null -ne $item.DisableCore0 -and [bool]$item.DisableCore0) {
+                        $cores = @(0)
+                    }
+                    $cores = [int[]]@($cores | Where-Object { $_ -ge 0 } | Sort-Object -Unique)
+                    # Priority: one of the known values, otherwise 'Default' (= leave the process alone)
+                    $prio = $script:PriorityValues | Where-Object { $_ -ieq [string]$item.Priority } | Select-Object -First 1
+                    if (-not $prio) { $prio = 'Default' }
                     # Older configs have no per-app vibrance settings: default to ON at the old global level
                     $vibOn  = if ($null -ne $item.Vibrance) { [bool]$item.Vibrance } else { $true }
                     $vibLvl = if ($null -ne $item.VibranceLevel) { [int]$item.VibranceLevel } else { [int]$cfg.TargetLevel }
@@ -301,7 +314,8 @@ function Load-Config {
                     $loadedApps += [pscustomobject]@{
                         Name          = [string]$item.Name
                         Path          = [string]$item.Path
-                        DisableCore0  = $disableC0
+                        DisabledCores = $cores
+                        Priority      = [string]$prio
                         Vibrance      = $vibOn
                         VibranceLevel = $vibLvl
                     }
@@ -324,6 +338,7 @@ $script:Exiting = $false
 $script:SuppressSlider = $false
 $script:AppliedLevel = $null
 $script:AffinityAppliedPids = @{}
+$script:PriorityOriginal = @{}
 
 # ---------- Startup shortcut (Launch at Startup) ----------
 function Test-Startup { Test-Path $script:StartupLnk }
@@ -364,28 +379,81 @@ function Set-Vibrance([bool]$High, [int]$Level = 100) {
     }
 }
 
-function Set-ProcessAffinity([System.Diagnostics.Process]$Proc, [bool]$DisableCore0) {
+# "0, 2-3" style summary of a core list ('-' when empty)
+function Format-CoreList([int[]]$Cores) {
+    $c = @($Cores | Where-Object { $null -ne $_ } | Sort-Object -Unique)
+    if ($c.Count -eq 0) { return '-' }
+    $parts = @()
+    $start = $c[0]
+    $prev = $c[0]
+    for ($i = 1; $i -le $c.Count; $i++) {
+        if ($i -lt $c.Count -and $c[$i] -eq ($prev + 1)) { $prev = $c[$i]; continue }
+        $parts += $(if ($start -eq $prev) { "$start" } else { "$start-$prev" })
+        if ($i -lt $c.Count) { $start = $c[$i]; $prev = $c[$i] }
+    }
+    return ($parts -join ', ')
+}
+
+# True if disabling these cores would leave no usable logical core
+function Test-AllCoresDisabled([int[]]$Cores) {
+    $n = [Math]::Min([Environment]::ProcessorCount, 64)
+    $used = @($Cores | Where-Object { $null -ne $_ -and $_ -ge 0 -and $_ -lt $n } | Sort-Object -Unique)
+    return ($used.Count -ge $n)
+}
+
+function Set-ProcessAffinity([System.Diagnostics.Process]$Proc, [int[]]$DisabledCores) {
     $coreCount = [Environment]::ProcessorCount
     if ($coreCount -le 1) { return }
 
-    # Build full CPU bitmask (up to 64 logical processors)
-    $effectiveCores = [Math]::Min($coreCount, 63)
-    $allCoresMask = (1L -shl $effectiveCores) - 1L
-    if ($coreCount -ge 64) { $allCoresMask = -1L }
+    # Full CPU bitmask (up to 64 logical processors)
+    $allCoresMask = if ($coreCount -ge 64) { -1L } elseif ($coreCount -eq 63) { [long]::MaxValue } else { (1L -shl $coreCount) - 1L }
 
-    $targetMask = if ($DisableCore0) { $allCoresMask -band (-bnot 1L) } else { $allCoresMask }
+    $disabledMask = 0L
+    foreach ($c in @($DisabledCores)) {
+        if ($null -ne $c -and $c -ge 0 -and $c -lt [Math]::Min($coreCount, 64)) { $disabledMask = $disabledMask -bor (1L -shl $c) }
+    }
+    $targetMask = $allCoresMask -band (-bnot $disabledMask)
+    if ($targetMask -eq 0L) { return }   # never leave a process without any core
+    $isRestricted = ($targetMask -ne $allCoresMask)
 
     try {
         $currentMask = $Proc.ProcessorAffinity.ToInt64()
         if ($currentMask -ne $targetMask) {
             $Proc.ProcessorAffinity = [IntPtr]$targetMask
-            if ($DisableCore0 -and -not $script:AffinityAppliedPids.ContainsKey($Proc.Id)) {
-                $script:AffinityAppliedPids[$Proc.Id] = $true
-                Write-Log "Disabled Core 0 for $($Proc.ProcessName).exe (PID $($Proc.Id), Mask: 0x$($targetMask.ToString('X')))"
-            } elseif (-not $DisableCore0) {
-                $script:AffinityAppliedPids.Remove($Proc.Id)
+            if ($isRestricted) {
+                Write-Log "Disabled core(s) $(Format-CoreList $DisabledCores) for $($Proc.ProcessName).exe (PID $($Proc.Id), Mask: 0x$($targetMask.ToString('X')))"
+            } else {
                 Write-Log "Restored all cores for $($Proc.ProcessName).exe (PID $($Proc.Id))"
             }
+        }
+        if ($isRestricted) { $script:AffinityAppliedPids[$Proc.Id] = $true } else { $script:AffinityAppliedPids.Remove($Proc.Id) }
+    } catch {
+        # Ignore access denied on protected/anti-cheat processes unless elevated
+    }
+}
+
+# 'Default' = leave the process priority alone (and put it back if we changed it earlier)
+function Set-ProcessPriority([System.Diagnostics.Process]$Proc, [string]$Priority) {
+    $wantDefault = (-not $Priority) -or ($Priority -eq 'Default')
+    $tracked = $script:PriorityOriginal.ContainsKey($Proc.Id)
+    if ($wantDefault -and -not $tracked) { return }
+
+    try {
+        $current = $Proc.PriorityClass
+        if (-not $wantDefault) {
+            $target = [System.Diagnostics.ProcessPriorityClass]$Priority
+            if ($current -ne $target) {
+                $Proc.PriorityClass = $target
+                if (-not $tracked) { $script:PriorityOriginal[$Proc.Id] = $current }
+                Write-Log "Set priority $target for $($Proc.ProcessName).exe (PID $($Proc.Id), was $current)"
+            }
+        } else {
+            $orig = $script:PriorityOriginal[$Proc.Id]
+            if ($current -ne $orig) {
+                $Proc.PriorityClass = $orig
+                Write-Log "Restored priority $orig for $($Proc.ProcessName).exe (PID $($Proc.Id))"
+            }
+            $script:PriorityOriginal.Remove($Proc.Id)
         }
     } catch {
         # Ignore access denied on protected/anti-cheat processes unless elevated
@@ -420,13 +488,14 @@ function Check-Apps {
                 if ($appMap.ContainsKey($pName)) {
                     $activePids[$p.Id] = $true
                     $cfgApp = $appMap[$pName]
-                    $disableC0 = [bool]$cfgApp.DisableCore0
+                    $disabledCores = @($cfgApp.DisabledCores | Where-Object { $null -ne $_ })
 
                     if ([bool]$cfgApp.Vibrance) { $vibRunning[$p.Id] = [int]$cfgApp.VibranceLevel }
 
-                    if ($disableC0 -or $script:AffinityAppliedPids.ContainsKey($p.Id)) {
-                        Set-ProcessAffinity -Proc $p -DisableCore0 $disableC0
+                    if ($disabledCores.Count -gt 0 -or $script:AffinityAppliedPids.ContainsKey($p.Id)) {
+                        Set-ProcessAffinity -Proc $p -DisabledCores ([int[]]$disabledCores)
                     }
+                    Set-ProcessPriority -Proc $p -Priority ([string]$cfgApp.Priority)
                 }
             } catch { } finally { $p.Dispose() }
         }
@@ -435,6 +504,11 @@ function Check-Apps {
         foreach ($trackedPid in @($script:AffinityAppliedPids.Keys)) {
             if (-not $activePids.ContainsKey($trackedPid)) {
                 $script:AffinityAppliedPids.Remove($trackedPid)
+            }
+        }
+        foreach ($trackedPid in @($script:PriorityOriginal.Keys)) {
+            if (-not $activePids.ContainsKey($trackedPid)) {
+                $script:PriorityOriginal.Remove($trackedPid)
             }
         }
 
@@ -578,9 +652,9 @@ function Find-CS2Folder {
 # ---------- Manager window ----------
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'NV Vibrance Monitor'
-$form.Size = New-Object System.Drawing.Size(760, 510)
+$form.Size = New-Object System.Drawing.Size(880, 520)
 $form.StartPosition = 'CenterScreen'
-$form.MinimumSize = New-Object System.Drawing.Size(620, 390)
+$form.MinimumSize = New-Object System.Drawing.Size(720, 400)
 $form.ShowInTaskbar = $true
 $form.Icon = $script:Tray.Icon
 
@@ -595,10 +669,12 @@ $list.OwnerDraw = $true
 [void]$list.Columns.Add('Vibrance', 70)
 [void]$list.Columns.Add('Level', 55)
 [void]$list.Columns.Add('Disable Core 0', 100)
-[void]$list.Columns.Add('Process', 150)
-[void]$list.Columns.Add('Path', 310)
+[void]$list.Columns.Add('Cores Off', 85)
+[void]$list.Columns.Add('Priority', 90)
+[void]$list.Columns.Add('Process', 130)
+[void]$list.Columns.Add('Path', 270)
 $list.Location = New-Object System.Drawing.Point(12, 12)
-$list.Size = New-Object System.Drawing.Size(720, 300)
+$list.Size = New-Object System.Drawing.Size(840, 300)
 $list.Anchor = 'Top,Bottom,Left,Right'
 try {
     $list.GetType().GetProperty('DoubleBuffered', [System.Reflection.BindingFlags]'Instance,NonPublic').SetValue($list, $true, $null)
@@ -622,7 +698,7 @@ $trk.SmallChange = 1
 $trk.LargeChange = 10
 $trk.Value = 100
 $trk.Enabled = $false
-$trk.Size = New-Object System.Drawing.Size(400, 40)
+$trk.Size = New-Object System.Drawing.Size(520, 40)
 $trk.Location = New-Object System.Drawing.Point(245, 318)
 $trk.Anchor = 'Bottom,Left,Right'
 
@@ -631,7 +707,7 @@ $lblValue.AutoSize = $false
 $lblValue.TextAlign = 'MiddleLeft'
 $lblValue.Text = ''
 $lblValue.Size = New-Object System.Drawing.Size(70, 30)
-$lblValue.Location = New-Object System.Drawing.Point(655, 322)
+$lblValue.Location = New-Object System.Drawing.Point(775, 322)
 $lblValue.Anchor = 'Bottom,Right'
 
 $btnAdd = New-Object System.Windows.Forms.Button
@@ -646,22 +722,28 @@ $btnRemove.Size = New-Object System.Drawing.Size(100, 30)
 $btnRemove.Location = New-Object System.Drawing.Point(120, 366)
 $btnRemove.Anchor = 'Bottom,Left'
 
+$btnEdit = New-Object System.Windows.Forms.Button
+$btnEdit.Text = 'Cores / Priority...'
+$btnEdit.Size = New-Object System.Drawing.Size(150, 30)
+$btnEdit.Location = New-Object System.Drawing.Point(228, 366)
+$btnEdit.Anchor = 'Bottom,Left'
+
 $lblHint = New-Object System.Windows.Forms.Label
-$lblHint.Text = 'Click a checkbox to toggle it. Select app(s), then use the slider to set their vibrance %.'
+$lblHint.Text = 'Click a checkbox to toggle it. Double-click a row (or use Cores / Priority...) to pick cores and priority. Use the slider for vibrance %.'
 $lblHint.ForeColor = [System.Drawing.SystemColors]::GrayText
 $lblHint.AutoSize = $false
 $lblHint.TextAlign = 'MiddleRight'
-$lblHint.Size = New-Object System.Drawing.Size(500, 30)
-$lblHint.Location = New-Object System.Drawing.Point(232, 366)
+$lblHint.Size = New-Object System.Drawing.Size(450, 30)
+$lblHint.Location = New-Object System.Drawing.Point(402, 366)
 $lblHint.Anchor = 'Bottom,Right'
 
 $script:StatusLabel = New-Object System.Windows.Forms.Label
 $script:StatusLabel.AutoSize = $false
-$script:StatusLabel.Size = New-Object System.Drawing.Size(720, 20)
+$script:StatusLabel.Size = New-Object System.Drawing.Size(840, 20)
 $script:StatusLabel.Location = New-Object System.Drawing.Point(12, 406)
 $script:StatusLabel.Anchor = 'Bottom,Left,Right'
 
-$form.Controls.AddRange(@($list, $lblSlider, $trk, $lblValue, $btnAdd, $btnRemove, $lblHint, $script:StatusLabel))
+$form.Controls.AddRange(@($list, $lblSlider, $trk, $lblValue, $btnAdd, $btnRemove, $btnEdit, $lblHint, $script:StatusLabel))
 
 # Debounce: apply + save a moment after the slider stops moving (live preview while the app runs)
 $script:SliderTimer = New-Object System.Windows.Forms.Timer
@@ -702,22 +784,170 @@ function Update-SliderState {
     } finally { $script:SuppressSlider = $false }
 }
 
+# Column order: 0 Vibrance (Yes/No), 1 Level, 2 Disable Core 0 (Yes/No), 3 Cores Off, 4 Priority, 5 Process, 6 Path
+function Set-ItemTexts($item, $a) {
+    $cores = @($a.DisabledCores | Where-Object { $null -ne $_ })
+    $item.SubItems[0].Text = $(if ([bool]$a.Vibrance) { 'Yes' } else { 'No' })
+    $item.SubItems[1].Text = ('{0}%' -f [int]$a.VibranceLevel)
+    $item.SubItems[2].Text = $(if ($cores -contains 0) { 'Yes' } else { 'No' })
+    $item.SubItems[3].Text = (Format-CoreList ([int[]]$cores))
+    $item.SubItems[4].Text = ([string]$a.Priority -creplace '([a-z])([A-Z])', '$1 $2')
+    $item.SubItems[5].Text = ([string]$a.Name + '.exe')
+    $item.SubItems[6].Text = [string]$a.Path
+    $item.Tag = [string]$a.Name
+}
+
 function Refresh-List {
     $list.BeginUpdate()
     $list.Items.Clear()
     foreach ($a in @($script:Config.Apps)) {
-        # Column order: 0 Vibrance (Yes/No), 1 Level, 2 Disable Core 0 (Yes/No), 3 Process, 4 Path
-        $item = New-Object System.Windows.Forms.ListViewItem($(if ([bool]$a.Vibrance) { 'Yes' } else { 'No' }))
-        [void]$item.SubItems.Add(('{0}%' -f [int]$a.VibranceLevel))
-        [void]$item.SubItems.Add($(if ([bool]$a.DisableCore0) { 'Yes' } else { 'No' }))
-        [void]$item.SubItems.Add(([string]$a.Name + '.exe'))
-        [void]$item.SubItems.Add([string]$a.Path)
-        $item.Tag = [string]$a.Name
+        $item = New-Object System.Windows.Forms.ListViewItem
+        for ($i = 0; $i -lt 6; $i++) { [void]$item.SubItems.Add('') }
+        Set-ItemTexts $item $a
         [void]$list.Items.Add($item)
     }
     $list.EndUpdate()
     Update-SliderState
     Update-Tooltip
+}
+
+# Dialog: tick = the app may use that core, untick = core disabled. Returns $null if cancelled.
+function Show-CoresPriorityDialog([string]$Title, [int[]]$DisabledCores, [string]$Priority) {
+    $coreCount = [Math]::Min([Environment]::ProcessorCount, 64)
+    $perRow = if ($coreCount -gt 16) { 8 } else { 4 }
+    $cellW = if ($perRow -eq 8) { 70 } else { 84 }
+    $rows = [int][Math]::Ceiling($coreCount / $perRow)
+    $formW = [Math]::Max(380, (32 + $perRow * $cellW))
+    $y0 = 52 + $rows * 26 + 10
+    $y1 = $y0 + 40
+
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.Text = "Cores & Priority - $Title"
+    $dlg.FormBorderStyle = 'FixedDialog'
+    $dlg.MaximizeBox = $false
+    $dlg.MinimizeBox = $false
+    $dlg.ShowInTaskbar = $false
+    $dlg.StartPosition = 'CenterParent'
+    $dlg.ClientSize = New-Object System.Drawing.Size($formW, ($y1 + 44))
+    $dlg.Icon = $script:Tray.Icon
+
+    $lbl = New-Object System.Windows.Forms.Label
+    $lbl.AutoSize = $false
+    $lbl.Text = 'Ticked cores are used by the app. Untick a core to disable it (CPU affinity) while the app runs.'
+    $lbl.Location = New-Object System.Drawing.Point(16, 10)
+    $lbl.Size = New-Object System.Drawing.Size(($formW - 32), 36)
+    $dlg.Controls.Add($lbl)
+
+    $boxes = @()
+    for ($i = 0; $i -lt $coreCount; $i++) {
+        $cb = New-Object System.Windows.Forms.CheckBox
+        $cb.Text = "Core $i"
+        $cb.AutoSize = $false
+        $cb.Size = New-Object System.Drawing.Size(($cellW - 4), 22)
+        $cb.Location = New-Object System.Drawing.Point((16 + ($i % $perRow) * $cellW), (52 + [int][Math]::Floor($i / $perRow) * 26))
+        $cb.Checked = (@($DisabledCores) -notcontains $i)
+        $dlg.Controls.Add($cb)
+        $boxes += $cb
+    }
+
+    $lblPrio = New-Object System.Windows.Forms.Label
+    $lblPrio.Text = 'Process priority:'
+    $lblPrio.AutoSize = $false
+    $lblPrio.TextAlign = 'MiddleLeft'
+    $lblPrio.Location = New-Object System.Drawing.Point(16, $y0)
+    $lblPrio.Size = New-Object System.Drawing.Size(110, 24)
+    $dlg.Controls.Add($lblPrio)
+
+    $priorityNames = @("Default (don't change)", 'Idle', 'Below Normal', 'Normal', 'Above Normal', 'High')
+    $combo = New-Object System.Windows.Forms.ComboBox
+    $combo.DropDownStyle = 'DropDownList'
+    foreach ($n in $priorityNames) { [void]$combo.Items.Add($n) }
+    $idx = [Array]::IndexOf($script:PriorityValues, $Priority)
+    $combo.SelectedIndex = $(if ($idx -ge 0) { $idx } else { 0 })
+    $combo.Location = New-Object System.Drawing.Point(130, $y0)
+    $combo.Size = New-Object System.Drawing.Size(200, 24)
+    $dlg.Controls.Add($combo)
+
+    $btnAll = New-Object System.Windows.Forms.Button
+    $btnAll.Text = 'Enable all cores'
+    $btnAll.Location = New-Object System.Drawing.Point(16, $y1)
+    $btnAll.Size = New-Object System.Drawing.Size(120, 30)
+    $btnAll.Add_Click({ foreach ($b in $boxes) { $b.Checked = $true } }.GetNewClosure())
+    $dlg.Controls.Add($btnAll)
+
+    $btnOk = New-Object System.Windows.Forms.Button
+    $btnOk.Text = 'OK'
+    $btnOk.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    $btnOk.Location = New-Object System.Drawing.Point(($formW - 190), $y1)
+    $btnOk.Size = New-Object System.Drawing.Size(80, 30)
+    $dlg.Controls.Add($btnOk)
+
+    $btnCancel = New-Object System.Windows.Forms.Button
+    $btnCancel.Text = 'Cancel'
+    $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $btnCancel.Location = New-Object System.Drawing.Point(($formW - 100), $y1)
+    $btnCancel.Size = New-Object System.Drawing.Size(80, 30)
+    $dlg.Controls.Add($btnCancel)
+
+    $dlg.AcceptButton = $btnOk
+    $dlg.CancelButton = $btnCancel
+
+    # At least one core must stay enabled
+    $dlg.Add_FormClosing({
+        param($sender, $e)
+        if ($dlg.DialogResult -eq [System.Windows.Forms.DialogResult]::OK) {
+            $any = $false
+            foreach ($b in $boxes) { if ($b.Checked) { $any = $true; break } }
+            if (-not $any) {
+                [void][System.Windows.Forms.MessageBox]::Show($dlg, 'At least one core must stay enabled.', 'NV Vibrance Monitor')
+                $e.Cancel = $true
+                $dlg.DialogResult = [System.Windows.Forms.DialogResult]::None
+            }
+        }
+    }.GetNewClosure())
+
+    $result = $null
+    if ($dlg.ShowDialog($form) -eq [System.Windows.Forms.DialogResult]::OK) {
+        $off = @()
+        for ($i = 0; $i -lt $boxes.Count; $i++) { if (-not $boxes[$i].Checked) { $off += $i } }
+        $result = [pscustomobject]@{
+            DisabledCores = [int[]]$off
+            Priority      = [string]$script:PriorityValues[$combo.SelectedIndex]
+        }
+    }
+    $dlg.Dispose()
+    return $result
+}
+
+function Edit-SelectedCoresPriority {
+    $sel = @($list.SelectedItems)
+    if ($sel.Count -eq 0) { return }
+    $first = $null
+    foreach ($a in @($script:Config.Apps)) {
+        if (([string]$a.Name) -ieq ([string]$sel[0].Tag)) { $first = $a; break }
+    }
+    if (-not $first) { return }
+
+    $title = ([string]$sel[0].Tag) + '.exe'
+    if ($sel.Count -gt 1) { $title += " +$($sel.Count - 1) more" }
+    $res = Show-CoresPriorityDialog $title ([int[]]@($first.DisabledCores)) ([string]$first.Priority)
+    if (-not $res) { return }
+
+    $names = @($sel | ForEach-Object { [string]$_.Tag })
+    foreach ($a in @($script:Config.Apps)) {
+        if ($names -contains ([string]$a.Name)) {
+            $a.DisabledCores = [int[]]$res.DisabledCores
+            $a.Priority = [string]$res.Priority
+        }
+    }
+    foreach ($it in $sel) {
+        foreach ($a in @($script:Config.Apps)) {
+            if (([string]$a.Name) -ieq ([string]$it.Tag)) { Set-ItemTexts $it $a; break }
+        }
+    }
+    $list.Invalidate()
+    Save-Config
+    Check-Apps
 }
 
 # ----- Owner drawing: checkboxes in columns 0 and 2, dimmed level when vibrance is off -----
@@ -761,7 +991,7 @@ $list.Add_DrawSubItem({
     } catch { }
 })
 
-# ----- Click a checkbox cell to toggle it -----
+# ----- Click a checkbox cell to toggle it (column 0 = Vibrance, column 2 = Core 0) -----
 $list.Add_MouseDown({
     param($sender, $e)
     if ($e.Button -ne [System.Windows.Forms.MouseButtons]::Left) { return }
@@ -773,19 +1003,46 @@ $list.Add_MouseDown({
     if ($col -ne 0 -and $col -ne 2) { return }
 
     $name = [string]$item.Tag
-    $newVal = ($sub.Text -ne 'Yes')
     foreach ($a in @($script:Config.Apps)) {
         if (([string]$a.Name) -ieq $name) {
-            if ($col -eq 0) { $a.Vibrance = $newVal } else { $a.DisableCore0 = $newVal }
+            if ($col -eq 0) {
+                $a.Vibrance = (-not [bool]$a.Vibrance)
+            } else {
+                $cores = @($a.DisabledCores | Where-Object { $null -ne $_ })
+                if ($cores -contains 0) {
+                    $new = [int[]]@($cores | Where-Object { $_ -ne 0 })
+                } else {
+                    $new = [int[]]@(@($cores) + 0 | Sort-Object -Unique)
+                    if (Test-AllCoresDisabled $new) {
+                        [void][System.Windows.Forms.MessageBox]::Show($form, 'At least one core must stay enabled.', 'NV Vibrance Monitor')
+                        return
+                    }
+                }
+                $a.DisabledCores = $new
+            }
+            Set-ItemTexts $item $a
             break
         }
     }
-    $sub.Text = if ($newVal) { 'Yes' } else { 'No' }
     $list.Invalidate()
     Update-SliderState
     Save-Config
     Check-Apps
 })
+
+# ----- Double-click a row (outside the checkbox columns) to edit cores + priority -----
+$list.Add_MouseDoubleClick({
+    param($sender, $e)
+    if ($e.Button -ne [System.Windows.Forms.MouseButtons]::Left) { return }
+    $item = $list.GetItemAt($e.X, $e.Y)
+    if (-not $item) { return }
+    $sub = $item.GetSubItemAt($e.X, $e.Y)
+    $col = if ($sub) { $item.SubItems.IndexOf($sub) } else { -1 }
+    if ($col -eq 0 -or $col -eq 2) { return }
+    Edit-SelectedCoresPriority
+})
+
+$btnEdit.Add_Click({ Edit-SelectedCoresPriority })
 
 $list.Add_SelectedIndexChanged({ Update-SliderState })
 
@@ -834,7 +1091,8 @@ $btnAdd.Add_Click({
                 [void]$apps.Add([pscustomobject]@{
                     Name          = $name
                     Path          = $file
-                    DisableCore0  = $false
+                    DisabledCores = [int[]]@()
+                    Priority      = 'Default'
                     Vibrance      = $true
                     VibranceLevel = [int]$script:Config.TargetLevel
                 })
