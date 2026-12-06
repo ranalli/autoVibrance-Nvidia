@@ -29,7 +29,7 @@ A lightweight Windows system tray utility for Counter-Strike 2 and other games. 
 
 ### Option 1: Run from PowerShell (Recommended)
 
-Open **PowerShell** (or **Windows Terminal**) and run:
+Open **PowerShell** (or **Windows Terminal**) and copy/paste the line below into powershell:
 
 ```powershell
 Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile -ExecutionPolicy Bypass -Command "irm ''https://raw.githubusercontent.com/ranalli/cs2tility/refs/heads/main/cs2tility.ps1'' | iex"'
@@ -38,9 +38,9 @@ exit
 
 > **Note:** Avoid running `irm | iex` from the `Win + R` Run dialog. Launching PowerShell commands directly from Windows Explorer (`Win + R`) triggers strict behavioral heuristics in antivirus tools like ESET (`PowerShell/Runner.E`). Running from an open PowerShell terminal avoids this.
 
-### Option 2: Download and Run Locally (Antivirus-Friendly Fallback)
+### Option 2: Download and Run Locally (Antivirus-Friendly Fallback) 
 
-If your security software blocks in-memory `irm | iex` execution on new repositories, download the script to `%LOCALAPPDATA%\cs2tility` first and launch it normally:
+If your security software blocks in-memory `irm | iex` execution on new repositories, download the script to `%LOCALAPPDATA%\cs2tility` using the following. Copy/paste the code below into powershell:
 
 ```powershell
 mkdir "$env:LOCALAPPDATA\cs2tility" -Force | Out-Null
