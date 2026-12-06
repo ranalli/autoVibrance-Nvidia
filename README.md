@@ -1,6 +1,6 @@
-# NV Vibrance Monitor (`autoVibrance-Nvidia`)
+# cs2tility
 
-A lightweight Windows system tray utility that automatically boosts **NVIDIA Digital Vibrance** whenever specified games or applications are running (each with its own `0-100%` level), and restores your driver's stock (default) vibrance level as soon as they close. It can also disable any CPU cores and set the process priority for chosen apps while they run.
+A lightweight Windows system tray utility for Counter-Strike 2 and other games. It automatically boosts **NVIDIA Digital Vibrance** whenever specified games or applications are running (each with its own `0-100%` level), and restores your driver's stock (default) vibrance level as soon as they close. It can also disable any CPU cores and set the process priority for chosen apps while they run, and it includes a **CS2 Region Selector** to block Counter-Strike 2 server regions on a world map.
 
 ---
 
@@ -10,16 +10,17 @@ A lightweight Windows system tray utility that automatically boosts **NVIDIA Dig
 - **Per-App Vibrance Toggle:** Each app in the list has its own **Vibrance** checkbox, so you can keep an app on the watch list (for example, for the Core 0 option) without it changing your vibrance.
 - **Per-App Vibrance Level (0-100%):** Select one or more apps in the list and drag the slider under the list to set their Digital Vibrance. The **Level** column shows each app's value. If the app is already running, the change is applied live a moment after you stop dragging.
 - **Foreground-Aware Level Selection:** If several vibrance-enabled apps are running at once, the one in the foreground decides the level. If none of them is in the foreground, the highest level among them is used.
-- **Per-App CPU Core Control:** Tick **Disable Core 0** for a quick Core 0 toggle, or open **Cores / Priority...** (button, or double-click a row) to enable or disable *any* logical core for the app via processor affinity. The **Cores Off** column summarizes what is disabled. At least one core always stays enabled, and unticking a core restores it.
+- **Per-App CPU Core Control:** Open **Cores / Priority...** (button, or double-click a row) and untick any logical cores the app should not use. The **Cores Off** column lists them, and the **Disable Cores** checkbox switches that whole selection on or off for the app (processor affinity) without losing it. New apps start with Core 0 selected and the checkbox off. At least one core always stays enabled, and switching it off restores all cores.
 - **Per-App Task Priority:** In the same dialog, choose `Idle`, `Below Normal`, `Normal`, `Above Normal` or `High` for the app's process priority (`Default` leaves it alone). The original priority is restored if you set it back to `Default`. `Realtime` is intentionally not offered.
+- **CS2 Region Selector:** Open **CS2 Regions...** in the manager window (or **CS2 Region Selector...** in the tray menu) to see a world map of Valve's official CS2 server regions (the Steam Datagram Relay network) with your current ping to each one. Click a marker, or tick its row in the list, to block that region (for example Dallas or a specific European city), then press **Apply changes**. Blocked regions show a red marker, and the list can be sorted by name, code, ping or status. See [CS2 Region Selector](#cs2-region-selector) below for how it works.
 - **NVIDIA-Only Display Filtering:** Only adjusts displays driven by an NVIDIA GPU via `nvapi64.dll`. Displays connected to integrated graphics (AMD/Intel iGPUs) are untouched.
 - **Extended and Legacy NvAPI Support:** Uses the extended Digital Vibrance API and automatically falls back to the legacy API when the extended call fails (seen on some newer GPUs). Your 0-100% value is scaled onto whichever range the driver reports.
 - **System Tray Manager:** Double-click the tray icon (or right-click -> **Open / Manage list**) to add or remove `.exe` files from your watch list. Closing the window just hides it; the app keeps running in the tray, and the tray tooltip shows the current state (`Stock` or `Active (NN%)`).
 - **Smart File Picker Start Folder:** When you click **Add...**, the picker opens in the folder containing `cs2.exe` if Counter-Strike 2 is found (running process or any Steam library folder) and `cs2.exe` is not yet in your list. Otherwise it opens in the last folder you picked an `.exe` from.
 - **Check for Updates:** Right-click the tray icon and choose **Check for Updates...** to compare your installed version (shown in the manager window's title bar) with the latest script published on GitHub. If a newer version exists you are asked whether to download it; the script is syntax-checked, replaces the running copy (and the autostart copy, if there is one), and the app restarts itself. Optionally tick **Check for updates at startup** for a silent check shortly after launch.
 - **Single Instance:** Launching a second copy shows a notice instead of starting a duplicate.
-- **Self-Installing Autostart:** Toggle **Launch at Startup** from the tray menu to save a local copy to `%LOCALAPPDATA%\NVVibrance` and register a Windows Startup shortcut automatically.
-- **Custom Tray Icon with Built-In Fallback:** Uses `vibrance.png` (or `vibrance.ico`) if found next to the script or in `%LOCALAPPDATA%\NVVibrance\`. If none exists, it tries to download `vibrance.png` from this repository into `%LOCALAPPDATA%\NVVibrance\`. If that fails (for example, when offline), it falls back to a small icon embedded in the script, so no external image file is required.
+- **Self-Installing Autostart:** Toggle **Launch at Startup** from the tray menu to save a local copy to `%LOCALAPPDATA%\cs2tility` and register a Windows Startup shortcut automatically.
+- **Custom Tray Icon with Built-In Fallback:** Uses `cs2tility.png` (or `cs2tility.ico`) if found next to the script or in `%LOCALAPPDATA%\cs2tility\`. If none exists, it tries to download `cs2tility.png` from the root of this repository into `%LOCALAPPDATA%\cs2tility\`. If that fails (for example, when offline), it falls back to a small icon embedded in the script, so no external image file is required.
 - **Safe Restoration:** Automatically restores your stock vibrance level when exiting the tray app or logging off Windows.
 
 ---
@@ -31,7 +32,7 @@ A lightweight Windows system tray utility that automatically boosts **NVIDIA Dig
 Open **PowerShell** (or **Windows Terminal**) and run:
 
 ```powershell
-Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile -ExecutionPolicy Bypass -Command "irm ''https://raw.githubusercontent.com/ranalli/autoVibrance-Nvidia/refs/heads/main/NVVibranceMonitor.ps1'' | iex"'
+Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile -ExecutionPolicy Bypass -Command "irm ''https://raw.githubusercontent.com/ranalli/cs2tility/refs/heads/main/cs2tility.ps1'' | iex"'
 exit
 ```
 
@@ -39,49 +40,83 @@ exit
 
 ### Option 2: Download and Run Locally (Antivirus-Friendly Fallback)
 
-If your security software blocks in-memory `irm | iex` execution on new repositories, download the script to `%LOCALAPPDATA%\NVVibrance` first and launch it normally:
+If your security software blocks in-memory `irm | iex` execution on new repositories, download the script to `%LOCALAPPDATA%\cs2tility` first and launch it normally:
 
 ```powershell
-mkdir "$env:LOCALAPPDATA\NVVibrance" -Force | Out-Null
-irm "https://raw.githubusercontent.com/ranalli/autoVibrance-Nvidia/refs/heads/main/NVVibranceMonitor.ps1" -OutFile "$env:LOCALAPPDATA\NVVibrance\NVVibranceMonitor.ps1"
-Start-Process powershell -ArgumentList '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%LOCALAPPDATA%\NVVibrance\NVVibranceMonitor.ps1"'
+mkdir "$env:LOCALAPPDATA\cs2tility" -Force | Out-Null
+irm "https://raw.githubusercontent.com/ranalli/cs2tility/refs/heads/main/cs2tility.ps1" -OutFile "$env:LOCALAPPDATA\cs2tility\cs2tility.ps1"
+Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$env:LOCALAPPDATA\cs2tility\cs2tility.ps1`""
 ```
 
 ---
 
 ## Usage
 
-![NV Vibrance Monitor manager window with the Cores & Priority dialog open](screenshots/manager-window.png)
+![cs2tility manager window with the Cores & Priority dialog open](screenshots/manager-window.png)
 
 *The manager window with the **Cores / Priority...** dialog open for `cs2.exe`.*
 
-1. Once launched, look for the **NV Vibrance Monitor** icon in your Windows system tray (near the clock).
+1. Once launched, look for the **cs2tility** icon in your Windows system tray (near the clock).
 2. **Double-click** the tray icon (or right-click and choose **Open / Manage list**) to open the manager window.
 3. Click **Add...** and select any `.exe` files you want to trigger Digital Vibrance (for example, `cs2.exe`, `VALORANT-Win64-Shipping.exe`, or `javaw.exe`). New apps start with **Vibrance** on at `100%`.
 4. Adjust each app in the list:
    - **Vibrance** checkbox: click to turn vibrance switching on or off for that app.
    - **Level** / slider: select one or more apps, then drag the slider (`0-100%`) to set their Digital Vibrance. The Level column is greyed out while an app's Vibrance checkbox is off.
-   - **Disable Core 0** checkbox: click to quickly remove CPU Core 0 from that app's processor affinity while it runs.
-   - **Cores / Priority...** (or double-click a row): choose exactly which cores the app may use and set its process priority. Select several apps first to apply the same settings to all of them.
+   - **Disable Cores** checkbox: click to switch the cores listed under **Cores Off** on or off for that app while it runs. The **Cores Off** column is greyed out while the checkbox is off.
+   - **Cores / Priority...** (or double-click a row): choose exactly which cores the app may *not* use, tick **Disable the unticked cores while the app runs** to activate them, and set the process priority. Select several apps first to apply the same settings to all of them.
 5. To remove apps, select them and click **Remove** (or press `Delete`).
-6. Right-click the tray icon and choose **Check for Updates...** whenever you want to see if a new version has been published.
-7. Right-click the tray icon and check **Launch at Startup** if you want the monitor to start automatically with Windows.
+6. Optional: click **CS2 Regions...** to block CS2 server regions you do not want to be matched into (see [CS2 Region Selector](#cs2-region-selector)).
+7. Right-click the tray icon and choose **Check for Updates...** whenever you want to see if a new version has been published.
+8. Right-click the tray icon and check **Launch at Startup** if you want the monitor to start automatically with Windows.
 
 > **Note:** Changing CPU affinity or priority can be denied for protected or anti-cheat processes unless the script is run elevated. Such failures are ignored silently and do not affect the vibrance feature.
 
 ---
 
+## CS2 Region Selector
+
+Counter-Strike 2 matchmaking connects through Valve's **Steam Datagram Relay (SDR)** network. The Region Selector lets you stop your PC from reaching the relays of regions you do not want, so matchmaking cannot place you on servers there.
+
+**Using it**
+
+1. Click **CS2 Regions...** in the manager window (or right-click the tray icon and choose **CS2 Region Selector...**).
+2. The window loads Valve's current server list and pings every region. Markers on the map are coloured by ping (green up to 50 ms, gold up to 100 ms, orange above that, grey when there is no reply). Tick **Show ping on map** to print the ping next to each marker, or hover a marker for details.
+3. Click a marker, or tick its row in the list, to mark a region as blocked. Blocked regions turn red with a white X, and a blue ring marks changes that have not been applied yet. Several servers in the same city are fanned out around the city so each one stays clickable.
+4. Click **Apply changes**. Windows asks for administrator approval (UAC) because firewall rules can only be changed by an administrator. Only the firewall step is elevated, not the whole app.
+
+Other buttons: **Refresh pings** (measure again), **Reload server list** (download Valve's list again), **Unblock all** (stages removal of every `CS2RegionPicker_*` rule; press **Apply changes** to finish).
+
+**What it creates**
+
+For every blocked region it adds two outbound **Block** rules in Windows Defender Firewall (all profiles, all programs, any port) that cover the region's relay IP addresses:
+
+- `CS2RegionPicker_<region>_tcp_out`
+- `CS2RegionPicker_<region>_udp_out`
+
+These are the same names the older *CS2 Region Picker* tool used, so rules it created show up as already blocked and can be managed here. You can also see and delete them in **Windows Defender Firewall with Advanced Security** > **Outbound Rules**. If Valve changes a region's addresses later, the list shows **Blocked (refresh IPs)**, and **Apply changes** refreshes the rule.
+
+**Good to know**
+
+- **Rules are system-wide and stay in place** until you remove them. They apply to every program on the PC, not just CS2, and they do not depend on this app running. Use **Unblock all** (or the command in [Uninstall](#uninstall)) to remove them.
+- Only traffic to Valve's relay addresses is blocked, so community servers reached by direct IP are not affected. Blocking nearby regions can leave matchmaking with only distant servers or make it slow to find a match.
+- The ping shown is an ICMP ping to a few of each region's relays, so it is a close indicator of the in-game ping, not an exact match. Some regions (notably the China partner relays) may not answer pings.
+- The server list comes from Valve's public SDR configuration (`api.steampowered.com`, app `730`) and is cached for 12 hours in `%LOCALAPPDATA%\cs2tility\sdr_config.json`. If you are offline, the last saved copy is used.
+- The world map is a simplified outline built into the script, so it works offline.
+
+---
+
 ## Configuration & Logs
 
-All configuration and diagnostic logs are stored in `%LOCALAPPDATA%\NVVibrance\`:
+All configuration and diagnostic logs are stored in `%LOCALAPPDATA%\cs2tility\`:
 
 - **`config.json`**: Stores your watched applications list and their settings. Changes made in the manager window are saved automatically. Fields:
   - `TargetLevel` (default `100`): the default vibrance level given to newly added apps, and to apps from older configs that have no level of their own. You can edit it (0–100) in any text editor and restart the app.
   - `AutoCheckUpdates` (default `false`): whether to check GitHub for a new version shortly after startup (the **Check for updates at startup** tray option).
   - `LastPickDir`: the last folder you picked an `.exe` from, used as the file picker's start folder.
-  - `Apps`: the watch list. Each entry has `Name` (process name without `.exe`), `Path`, `Vibrance` (`true`/`false`), `VibranceLevel` (`0`-`100`), `DisabledCores` (list of logical core numbers to disable, starting at `0`) and `Priority` (`Default`, `Idle`, `BelowNormal`, `Normal`, `AboveNormal` or `High`). Older configs with a `DisableCore0` flag are converted automatically.
-- **`vibrance_log.txt`**: Logs GPU detection, display updates, per-app level changes, core/affinity changes, priority changes, and any NvAPI errors (automatically rotated at 1 MB).
-- **`NVVibranceMonitor.ps1`**: Local copy saved automatically when **Launch at Startup** is enabled.
+  - `Apps`: the watch list. Each entry has `Name` (process name without `.exe`), `Path`, `Vibrance` (`true`/`false`), `VibranceLevel` (`0`-`100`), `DisabledCores` (list of logical core numbers to disable, starting at `0`), `CoresEnabled` (`true`/`false`: whether those cores are actually disabled) and `Priority` (`Default`, `Idle`, `BelowNormal`, `Normal`, `AboveNormal` or `High`). Older configs with a `DisableCore0` flag or a `DisabledCores` list but no `CoresEnabled` are converted automatically.
+- **`sdr_config.json`**: Cached copy of Valve's CS2 server list used by the Region Selector (refreshed after 12 hours or with **Reload server list**).
+- **`cs2tility_log.txt`**: Logs GPU detection, display updates, per-app level changes, core/affinity changes, priority changes, Region Selector changes, and any NvAPI errors (automatically rotated at 1 MB).
+- **`cs2tility.ps1`**: Local copy saved automatically when **Launch at Startup** is enabled.
 
 Example `config.json`:
 
@@ -94,7 +129,8 @@ Example `config.json`:
     {
       "Name": "cs2",
       "Path": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Counter-Strike Global Offensive\\game\\bin\\win64\\cs2.exe",
-      "DisabledCores": [0],
+      "DisabledCores": [0, 1],
+      "CoresEnabled": true,
       "Priority": "High",
       "Vibrance": true,
       "VibranceLevel": 80
@@ -105,21 +141,45 @@ Example `config.json`:
 
 ---
 
-## Uninstall
+## Upgrading from NV Vibrance Monitor
 
-1. **Exit the app first.** Right-click the tray icon and choose **Exit**. This restores your stock vibrance level before the app closes.
-2. **Remove everything with one command.** Open **PowerShell** and paste this single line. It stops any leftover copy, removes the Startup shortcut, and deletes the `%LOCALAPPDATA%\NVVibrance` folder (the saved script copy, `config.json`, logs and any downloaded icon):
+cs2tility is the new name of *NV Vibrance Monitor* and uses its own folder (`%LOCALAPPDATA%\cs2tility`). On first run it:
+
+- copies your watch list and settings from `%LOCALAPPDATA%\NVVibrance\config.json` (the old files are left untouched);
+- replaces the old `NVVibranceMonitor.lnk` Startup shortcut with a `cs2tility.lnk` one, so autostart keeps working;
+- refuses to start while the old NV Vibrance Monitor is still running, since both would change your vibrance. Right-click its tray icon and choose **Exit** first.
+
+The old version checks the old repository for updates, so it will not offer this release. Once cs2tility works for you, remove the old install by pasting this into PowerShell (it deletes the old script, config and log folder):
 
 ```powershell
-Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*NVVibranceMonitor*' -and $_.ProcessId -ne $PID } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }; Start-Sleep -Seconds 1; Remove-Item "$([Environment]::GetFolderPath('Startup'))\NVVibranceMonitor.lnk" -Force -ErrorAction SilentlyContinue; Remove-Item "$env:LOCALAPPDATA\NVVibrance" -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item "$env:LOCALAPPDATA\NVVibrance" -Recurse -Force -ErrorAction SilentlyContinue
+```
+
+Firewall rules created by the Region Selector keep their `CS2RegionPicker_*` names, so nothing needs to be redone.
+
+---
+
+## Uninstall
+
+1. **Remove any CS2 region blocks first (only if you used the Region Selector).** Firewall rules are not deleted along with the app. In the app, open **CS2 Regions...**, click **Unblock all**, then **Apply changes**. Or run this in an **administrator** PowerShell:
+
+   ```powershell
+   Get-NetFirewallRule -DisplayName 'CS2RegionPicker_*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+   ```
+
+2. **Exit the app.** Right-click the tray icon and choose **Exit**. This restores your stock vibrance level before the app closes.
+3. **Remove everything with one command.** Open **PowerShell** and paste this single line. It stops any leftover copy, removes the Startup shortcut, and deletes the `%LOCALAPPDATA%\cs2tility` folder (the saved script copy, `config.json`, logs and any downloaded icon):
+
+```powershell
+Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*cs2tility*' -and $_.ProcessId -ne $PID } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }; Start-Sleep -Seconds 1; Remove-Item "$([Environment]::GetFolderPath('Startup'))\cs2tility.lnk" -Force -ErrorAction SilentlyContinue; Remove-Item "$env:LOCALAPPDATA\cs2tility" -Recurse -Force -ErrorAction SilentlyContinue
 ```
 
 > **Notes:**
-> - If you saved `NVVibranceMonitor.ps1` somewhere else (for example your Downloads folder), delete that file manually. The command above only removes the copy in `%LOCALAPPDATA%\NVVibrance`.
+> - If you saved `cs2tility.ps1` somewhere else (for example your Downloads folder), delete that file manually. The command above only removes the copy in `%LOCALAPPDATA%\cs2tility`.
 > - If the app was force-closed while vibrance was boosted, it could not restore your stock level. Reset it in **NVIDIA Control Panel** > **Adjust desktop color settings** (or reboot) if the colors still look too saturated.
 > - Any CPU core or priority changes the app made only last for the running game and are gone once that game restarts.
 
-**Prefer to do it by hand?** Right-click the tray icon and untick **Launch at Startup**, choose **Exit**, then delete the `%LOCALAPPDATA%\NVVibrance` folder.
+**Prefer to do it by hand?** Remove any region blocks (step 1), right-click the tray icon and untick **Launch at Startup**, choose **Exit**, then delete the `%LOCALAPPDATA%\cs2tility` folder.
 
 ---
 
@@ -133,4 +193,4 @@ Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $
 
 ## Publishing a New Version (for maintainers)
 
-The updater reads the version number from the `$script:AppVersion = 'x.y.z'` line near the top of `NVVibranceMonitor.ps1` on the `main` branch. Before you push a new copy to GitHub, increase that number (for example `2.0.0` -> `2.1.0`). Installed copies only offer an update when the published version is higher than their own.
+The updater reads the version number from the `$script:AppVersion = 'x.y.z'` line near the top of `cs2tility.ps1` on the `main` branch. Before you push a new copy to GitHub, increase that number (for example `3.0.0` -> `3.1.0`). Installed copies only offer an update when the published version is higher than their own.
