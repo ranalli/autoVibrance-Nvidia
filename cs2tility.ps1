@@ -341,7 +341,7 @@ public static class RegionPinger
 [Win32Console]::Hide()
 
 # ---------- Paths / config ----------
-$script:AppVersion = '3.2.0'   # bump this when you publish a new copy to GitHub
+$script:AppVersion = '3.2.1'   # bump this when you publish a new copy to GitHub
 $script:RepoUrl    = 'https://raw.githubusercontent.com/ranalli/cs2tility/main/cs2tility.ps1'
 $script:IconUrl    = 'https://raw.githubusercontent.com/ranalli/cs2tility/main/cs2tility.png'
 $script:AppDir     = Join-Path $env:LOCALAPPDATA 'cs2tility'
@@ -612,19 +612,19 @@ function Check-ForUpdate([bool]$Silent = $false) {
         # Query string defeats GitHub's short-lived raw-file cache
         $url = '{0}?nocache={1}' -f $script:RepoUrl, [DateTime]::UtcNow.Ticks
         Write-Log ("Update check started ({0}): {1}" -f $(if ($Silent) { 'startup' } else { 'manual' }), $script:RepoUrl)
-        Invoke-WebRequest -Uri $url -OutFile $tmp -UseBasicParsing -TimeoutSec 20 -ErrorAction Stop
+        Invoke-WebRequest -Uri $url -OutFile $tmp -UseBasicParsing -TimeoutSec 20 -Headers @{ 'Cache-Control' = 'no-cache'; 'Pragma' = 'no-cache' } -ErrorAction Stop
 
         $text = [System.IO.File]::ReadAllText($tmp)
         $m = [regex]::Match($text, '(?m)^\s*\$script:AppVersion\s*=\s*''(\d+(?:\.\d+){1,3})''')
         if (-not $m.Success) { throw 'The published script has no version number.' }
         $remoteVer = [version]$m.Groups[1].Value
         $localVer = [version]$script:AppVersion
-        Write-Log "Update check: installed v$localVer, published v$remoteVer." 'Debug'
+        Write-Log "Update check: installed v$localVer, published v$remoteVer."
 
         if ($remoteVer -le $localVer) {
             Write-Log "Update check: up to date (v$localVer)."
             if (-not $Silent) {
-                [void][System.Windows.Forms.MessageBox]::Show("You're up to date (version $localVer).", 'cs2tility')
+                [void][System.Windows.Forms.MessageBox]::Show("You're up to date.`n`nInstalled version: $localVer`nLatest published version: $remoteVer`n`n(Checked: $($script:RepoUrl))", 'cs2tility')
             }
             return
         }
