@@ -341,7 +341,7 @@ public static class RegionPinger
 [Win32Console]::Hide()
 
 # ---------- Paths / config ----------
-$script:AppVersion = '3.2.1'   # bump this when you publish a new copy to GitHub
+$script:AppVersion = '3.3.0'   # bump this when you publish a new copy to GitHub
 $script:RepoUrl    = 'https://raw.githubusercontent.com/ranalli/cs2tility/main/cs2tility.ps1'
 $script:IconUrl    = 'https://raw.githubusercontent.com/ranalli/cs2tility/main/cs2tility.png'
 $script:AppDir     = Join-Path $env:LOCALAPPDATA 'cs2tility'
@@ -396,13 +396,14 @@ function Write-LogOnce([string]$Key, [string]$Message) {
 $script:PriorityValues = @('Default', 'Idle', 'BelowNormal', 'Normal', 'AboveNormal', 'High')
 
 function Load-Config {
-    $cfg = [pscustomobject]@{ TargetLevel = 100; LastPickDir = ''; AutoCheckUpdates = $false; LogLevel = 'Info'; FirstRunDone = $false; Apps = @() }
+    $cfg = [pscustomobject]@{ TargetLevel = 100; LastPickDir = ''; AutoCheckUpdates = $false; AutoUpdate = $false; LogLevel = 'Info'; FirstRunDone = $false; Apps = @() }
     if (Test-Path $script:ConfigPath) {
         try {
             $raw = Get-Content $script:ConfigPath -Raw | ConvertFrom-Json
             if ($null -ne $raw.TargetLevel) { $cfg.TargetLevel = [int]$raw.TargetLevel }
             if ($raw.LastPickDir) { $cfg.LastPickDir = [string]$raw.LastPickDir }
             if ($null -ne $raw.AutoCheckUpdates) { $cfg.AutoCheckUpdates = [bool]$raw.AutoCheckUpdates }
+            if ($null -ne $raw.AutoUpdate) { $cfg.AutoUpdate = [bool]$raw.AutoUpdate }
             if ($null -ne $raw.FirstRunDone) { $cfg.FirstRunDone = [bool]$raw.FirstRunDone }
             if ($raw.LogLevel) {
                 $lv = $script:LogLevels | Where-Object { $_ -ieq [string]$raw.LogLevel } | Select-Object -First 1
@@ -441,7 +442,7 @@ function Load-Config {
                 }
             }
             $cfg.Apps = $loadedApps
-            Write-Log "Config loaded: $(@($loadedApps).Count) app(s), log level $($cfg.LogLevel), auto-update check $($cfg.AutoCheckUpdates)." 'Debug'
+            Write-Log "Config loaded: $(@($loadedApps).Count) app(s), log level $($cfg.LogLevel), update check $($cfg.AutoCheckUpdates), auto-update $($cfg.AutoUpdate)." 'Debug'
         } catch { Write-Log "Config load failed: $($_.Exception.Message)" }
     }
     return $cfg
@@ -581,6 +582,28 @@ function Invoke-FirstRun {
             Write-Log 'First run: Launch at Startup declined.'
         }
     }
+    if (-not [bool]$script:Config.AutoCheckUpdates) {
+        $ansU = [System.Windows.Forms.MessageBox]::Show(
+            "Do you want cs2tility to check for updates when it starts?",
+            'cs2tility - Welcome',
+            [System.Windows.Forms.MessageBoxButtons]::YesNo,
+            [System.Windows.Forms.MessageBoxIcon]::Question)
+        if ($ansU -eq [System.Windows.Forms.DialogResult]::Yes) {
+            $script:Config.AutoCheckUpdates = $true
+            Write-Log 'First run: check for updates at startup enabled.'
+        }
+    }
+    if ([bool]$script:Config.AutoCheckUpdates -and -not [bool]$script:Config.AutoUpdate) {
+        $ansA = [System.Windows.Forms.MessageBox]::Show(
+            "Do you want updates to be installed automatically when one is found?`n`ncs2tility then restarts itself after downloading (it waits while a game with vibrance active is running).",
+            'cs2tility - Welcome',
+            [System.Windows.Forms.MessageBoxButtons]::YesNo,
+            [System.Windows.Forms.MessageBoxIcon]::Question)
+        if ($ansA -eq [System.Windows.Forms.DialogResult]::Yes) {
+            $script:Config.AutoUpdate = $true
+            Write-Log 'First run: auto-update enabled.'
+        }
+    }
     $script:Config.FirstRunDone = $true
     Save-Config
 }
@@ -635,12 +658,22 @@ function Check-ForUpdate([bool]$Silent = $false) {
         [void][System.Management.Automation.Language.Parser]::ParseFile($tmp, [ref]$tokens, [ref]$errs)
         if ($errs -and $errs.Count -gt 0) { throw 'The downloaded script failed a syntax check, so the update was skipped.' }
 
-        $ans = [System.Windows.Forms.MessageBox]::Show(
-            "A new version is available.`n`nInstalled: $localVer`nLatest: $remoteVer`n`nDownload it and restart now?",
-            'cs2tility - Update',
-            [System.Windows.Forms.MessageBoxButtons]::YesNo,
-            [System.Windows.Forms.MessageBoxIcon]::Question)
-        if ($ans -ne [System.Windows.Forms.DialogResult]::Yes) { Write-Log "Update to v$remoteVer declined."; return }
+        # Auto-update (startup check only): install without asking, but never while a game has vibrance active
+        $auto = $Silent -and [bool]$script:Config.AutoCheckUpdates -and [bool]$script:Config.AutoUpdate
+        if ($auto) {
+            if ($script:Active) {
+                Write-Log "Auto-update to v$remoteVer postponed: an app is running. It will be retried at the next start."
+                return
+            }
+            Write-Log "Auto-update: installing v$remoteVer."
+        } else {
+            $ans = [System.Windows.Forms.MessageBox]::Show(
+                "A new version is available.`n`nInstalled: $localVer`nLatest: $remoteVer`n`nDownload it and restart now?",
+                'cs2tility - Update',
+                [System.Windows.Forms.MessageBoxButtons]::YesNo,
+                [System.Windows.Forms.MessageBoxIcon]::Question)
+            if ($ans -ne [System.Windows.Forms.DialogResult]::Yes) { Write-Log "Update to v$remoteVer declined."; return }
+        }
 
         # Replace the script that is running (or the AppData copy when started via irm | iex)
         $primary = if ($PSCommandPath -and (Test-Path $PSCommandPath)) { $PSCommandPath } else { $script:LocalPs1 }
@@ -2600,7 +2633,7 @@ function Show-SettingsDialog {
     $dlg.MaximizeBox = $false
     $dlg.StartPosition = 'CenterScreen'
     $dlg.Icon = $form.Icon
-    $dlg.ClientSize = New-Object System.Drawing.Size(390, 330)
+    $dlg.ClientSize = New-Object System.Drawing.Size(390, 354)
 
     $chkStartup = New-Object System.Windows.Forms.CheckBox
     $chkStartup.Text = 'Launch at Startup'
@@ -2614,15 +2647,22 @@ function Show-SettingsDialog {
     $chkAuto.Location = New-Object System.Drawing.Point(16, 46)
     $chkAuto.Checked = [bool]$script:Config.AutoCheckUpdates
 
+    $chkAutoInst = New-Object System.Windows.Forms.CheckBox
+    $chkAutoInst.Text = 'Install updates automatically'
+    $chkAutoInst.AutoSize = $true
+    $chkAutoInst.Location = New-Object System.Drawing.Point(40, 70)
+    $chkAutoInst.Checked = [bool]$script:Config.AutoUpdate -and [bool]$script:Config.AutoCheckUpdates
+    $chkAutoInst.Enabled = $chkAuto.Checked
+
     $btnUpdate = New-Object System.Windows.Forms.Button
     $btnUpdate.Text = 'Check for Updates...'
     $btnUpdate.Size = New-Object System.Drawing.Size(160, 28)
-    $btnUpdate.Location = New-Object System.Drawing.Point(16, 80)
+    $btnUpdate.Location = New-Object System.Drawing.Point(16, 104)
 
     $btnFolder = New-Object System.Windows.Forms.Button
     $btnFolder.Text = 'Open config and logs folder'
     $btnFolder.Size = New-Object System.Drawing.Size(200, 28)
-    $btnFolder.Location = New-Object System.Drawing.Point(16, 252)
+    $btnFolder.Location = New-Object System.Drawing.Point(16, 276)
 
     $lblVer = New-Object System.Windows.Forms.Label
     $lblVer.Text = "Installed version: $($script:AppVersion)"
@@ -2630,20 +2670,20 @@ function Show-SettingsDialog {
     $lblVer.AutoSize = $false
     $lblVer.TextAlign = 'MiddleLeft'
     $lblVer.Size = New-Object System.Drawing.Size(190, 28)
-    $lblVer.Location = New-Object System.Drawing.Point(188, 80)
+    $lblVer.Location = New-Object System.Drawing.Point(188, 104)
 
     $lblLog = New-Object System.Windows.Forms.Label
     $lblLog.Text = 'Logging:'
     $lblLog.AutoSize = $false
     $lblLog.TextAlign = 'MiddleLeft'
     $lblLog.Size = New-Object System.Drawing.Size(60, 24)
-    $lblLog.Location = New-Object System.Drawing.Point(16, 128)
+    $lblLog.Location = New-Object System.Drawing.Point(16, 152)
 
     $cmbLog = New-Object System.Windows.Forms.ComboBox
     $cmbLog.DropDownStyle = 'DropDownList'
     [void]$cmbLog.Items.AddRange(@('Disabled', 'Info', 'Debug'))
     $cmbLog.Size = New-Object System.Drawing.Size(120, 24)
-    $cmbLog.Location = New-Object System.Drawing.Point(80, 128)
+    $cmbLog.Location = New-Object System.Drawing.Point(80, 152)
     $idx = $cmbLog.Items.IndexOf([string]$script:Config.LogLevel)
     $cmbLog.SelectedIndex = $(if ($idx -ge 0) { $idx } else { 1 })
 
@@ -2652,19 +2692,19 @@ function Show-SettingsDialog {
     $lblLogHelp.ForeColor = [System.Drawing.SystemColors]::GrayText
     $lblLogHelp.AutoSize = $false
     $lblLogHelp.Size = New-Object System.Drawing.Size(358, 76)
-    $lblLogHelp.Location = New-Object System.Drawing.Point(16, 160)
+    $lblLogHelp.Location = New-Object System.Drawing.Point(16, 184)
 
     $sep = New-Object System.Windows.Forms.Label
     $sep.BorderStyle = 'Fixed3D'
     $sep.AutoSize = $false
     $sep.Size = New-Object System.Drawing.Size(358, 2)
-    $sep.Location = New-Object System.Drawing.Point(16, 286)
+    $sep.Location = New-Object System.Drawing.Point(16, 310)
 
     # Deliberately small and plain so it is not clicked by accident
     $btnUninstall = New-Object System.Windows.Forms.Button
     $btnUninstall.Text = 'Uninstall...'
     $btnUninstall.Size = New-Object System.Drawing.Size(76, 22)
-    $btnUninstall.Location = New-Object System.Drawing.Point(16, 298)
+    $btnUninstall.Location = New-Object System.Drawing.Point(16, 322)
     $btnUninstall.FlatStyle = 'Flat'
     $btnUninstall.Font = New-Object System.Drawing.Font($dlg.Font.FontFamily, 7.5)
     $btnUninstall.ForeColor = [System.Drawing.SystemColors]::GrayText
@@ -2672,11 +2712,11 @@ function Show-SettingsDialog {
     $btnClose = New-Object System.Windows.Forms.Button
     $btnClose.Text = 'Close'
     $btnClose.Size = New-Object System.Drawing.Size(90, 28)
-    $btnClose.Location = New-Object System.Drawing.Point(284, 294)
+    $btnClose.Location = New-Object System.Drawing.Point(284, 318)
     $btnClose.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
     $dlg.CancelButton = $btnClose
 
-    $dlg.Controls.AddRange(@($chkStartup, $chkAuto, $btnUpdate, $lblVer, $lblLog, $cmbLog, $lblLogHelp, $btnFolder, $sep, $btnUninstall, $btnClose))
+    $dlg.Controls.AddRange(@($chkStartup, $chkAuto, $chkAutoInst, $btnUpdate, $lblVer, $lblLog, $cmbLog, $lblLogHelp, $btnFolder, $sep, $btnUninstall, $btnClose))
 
     $chkStartup.Add_Click({
         try { Set-Startup $chkStartup.Checked }
@@ -2688,8 +2728,16 @@ function Show-SettingsDialog {
     })
     $chkAuto.Add_Click({
         $script:Config.AutoCheckUpdates = $chkAuto.Checked
+        # Automatic installation only makes sense while the startup check is on
+        $chkAutoInst.Enabled = $chkAuto.Checked
+        if (-not $chkAuto.Checked) { $chkAutoInst.Checked = $false; $script:Config.AutoUpdate = $false }
         Save-Config
         Write-Log "Setting changed: check for updates at startup = $($chkAuto.Checked)"
+    })
+    $chkAutoInst.Add_Click({
+        $script:Config.AutoUpdate = $chkAutoInst.Checked
+        Save-Config
+        Write-Log "Setting changed: install updates automatically = $($chkAutoInst.Checked)"
     })
     $btnUpdate.Add_Click({ Check-ForUpdate $false })
     $btnFolder.Add_Click({
