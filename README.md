@@ -64,7 +64,7 @@ Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -Wind
 3. Click **Add...** and select any `.exe` files you want to trigger Digital Vibrance (for example, `cs2.exe`, `VALORANT-Win64-Shipping.exe`, or `javaw.exe`). New apps start with **Vibrance** on at `100%`.
 4. Adjust each app in the list:
    - **Vibrance** checkbox: click to turn vibrance switching on or off for that app.
-   - **Level** / slider: select one or more apps, then drag the slider (`0-100%`) to set their Digital Vibrance. The Level column is greyed out while an app's Vibrance checkbox is off.
+   - **Level** / slider: select one or more apps, then drag the slider (`0-100%`) to set their Digital Vibrance. You can also **double-click an app's Level** to open a small slider window for it (OK to apply, Cancel to keep the old value). The Level column is greyed out while an app's Vibrance checkbox is off.
    - **Disable Cores** checkbox: click to switch the cores listed under **Cores Off** on or off for that app while it runs. The **Cores Off** column is greyed out while the checkbox is off.
    - **Cores / Priority...** (or double-click a row): choose exactly which cores the app may *not* use, tick **Disable the unticked cores while the app runs** to activate them, and set the process priority. Select several apps first to apply the same settings to all of them.
 5. To remove apps, select them and click **Remove** (or press `Delete`).
@@ -213,4 +213,4 @@ Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $
 
 ## Publishing a New Version (for maintainers)
 
-The updater reads the version number from the `$script:AppVersion = 'x.y.z'` line near the top of `cs2tility.ps1` on the `main` branch. Before you push a new copy to GitHub, increase that number (for example `3.4.1` -> `3.5.0`). Installed copies only offer an update when the published version is higher than their own.
+The updater reads the version number from the `$script:AppVersion = 'x.y.z'` line near the top of `cs2tility.ps1` on the `main` branch. Before you push a new copy to GitHub, increase that number (for example `3.5.0` -> `3.6.0`). Installed copies only offer an update when the published version is higher than their own.
