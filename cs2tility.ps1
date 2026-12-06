@@ -341,9 +341,9 @@ public static class RegionPinger
 [Win32Console]::Hide()
 
 # ---------- Paths / config ----------
-$script:AppVersion = '3.5.0'   # bump this when you publish a new copy to GitHub
+$script:AppVersion = '3.5.1'   # bump this when you publish a new copy to GitHub
 $script:RepoUrl    = 'https://raw.githubusercontent.com/ranalli/cs2tility/main/cs2tility.ps1'
-$script:IconUrl    = 'https://raw.githubusercontent.com/ranalli/cs2tility/main/cs2tility.png'
+$script:IconUrl    = 'https://github.com/ranalli/cs2tility/blob/main/vibrance.ico'
 $script:AppDir     = Join-Path $env:LOCALAPPDATA 'cs2tility'
 $script:OldAppDir  = Join-Path $env:LOCALAPPDATA 'NVVibrance'   # previous "NV Vibrance Monitor" install
 $script:LocalPs1   = Join-Path $script:AppDir 'cs2tility.ps1'
