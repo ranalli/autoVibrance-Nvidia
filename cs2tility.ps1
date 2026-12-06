@@ -341,7 +341,7 @@ public static class RegionPinger
 [Win32Console]::Hide()
 
 # ---------- Paths / config ----------
-$script:AppVersion = '3.1.0'   # bump this when you publish a new copy to GitHub
+$script:AppVersion = '3.2.0'   # bump this when you publish a new copy to GitHub
 $script:RepoUrl    = 'https://raw.githubusercontent.com/ranalli/cs2tility/main/cs2tility.ps1'
 $script:IconUrl    = 'https://raw.githubusercontent.com/ranalli/cs2tility/main/cs2tility.png'
 $script:AppDir     = Join-Path $env:LOCALAPPDATA 'cs2tility'
