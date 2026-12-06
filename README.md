@@ -17,10 +17,10 @@ A lightweight Windows system tray utility for Counter-Strike 2 and other games. 
 - **Extended and Legacy NvAPI Support:** Uses the extended Digital Vibrance API and automatically falls back to the legacy API when the extended call fails (seen on some newer GPUs). Your 0-100% value is scaled onto whichever range the driver reports.
 - **System Tray Manager:** Double-click the tray icon (or right-click -> **Open / Manage list**) to add or remove `.exe` files from your watch list. Closing the window just hides it; the app keeps running in the tray, and the tray tooltip shows the current state (`Stock` or `Active (NN%)`).
 - **Smart File Picker Start Folder:** When you click **Add...**, the picker opens in the folder containing `cs2.exe` if Counter-Strike 2 is found (running process or any Steam library folder) and `cs2.exe` is not yet in your list. Otherwise it opens in the last folder you picked an `.exe` from.
-- **Check for Updates:** Open **Settings...** and press **Check for Updates...** to compare your installed version (shown in the manager window's title bar) with the latest script published on GitHub. If a newer version exists you are asked whether to download it; the script is syntax-checked, replaces the running copy (and the autostart copy, if there is one), and the app restarts itself. Optionally tick **Check for updates at startup** in Settings for a silent check shortly after launch.
+- **Check for Updates:** Open **Settings...** and press **Check for Updates...** to compare your installed version (shown in the manager window's title bar) with the latest script published on GitHub. If a newer version exists you are asked whether to download it; the script is syntax-checked, replaces the running copy (and the autostart copy, if there is one), and the app restarts itself. Optionally tick **Check for updates at startup** in Settings for a silent check shortly after launch. Under it, **Install updates automatically** (available only while the startup check is on) downloads and installs a newer version without asking, then restarts the app. It waits if a game with vibrance active is running and tries again at the next start.
 - **Single Instance:** Launching a second copy shows a notice instead of starting a duplicate.
-- **Self-Installing:** On first run the script saves a copy of itself to `%LOCALAPPDATA%\cs2tility` (downloading it when started with `irm | iex`), adds a **cs2tility** shortcut to your Desktop and asks once whether it should launch when you sign in to Windows. You can change that later with **Launch at Startup** in Settings.
-- **Settings Window:** Open it from the tray menu (**Settings...**) or the **Settings...** button in the manager window. It holds **Launch at Startup**, **Check for updates at startup**, the **Check for Updates...** button, the **Logging** level (`Disabled`, `Info` or `Debug`), an **Open config and logs folder** button (opens Explorer on `%LOCALAPPDATA%\cs2tility` with `config.json` selected) and a small **Uninstall...** button.
+- **Self-Installing:** On first run the script saves a copy of itself to `%LOCALAPPDATA%\cs2tility` (downloading it when started with `irm | iex`), adds a **cs2tility** shortcut to your Desktop and shows a first-run window with three preselected check boxes (**Launch at Startup**, **Check for updates at startup** and **Install updates automatically**) that you confirm with **Continue**. You can change that later with **Launch at Startup** in Settings.
+- **Settings Window:** Open it from the tray menu (**Settings...**) or the **Settings...** button in the manager window. It holds **Launch at Startup**, **Check for updates at startup** (with **Install updates automatically** under it), the **Check for Updates...** button, the **Logging** level (`Disabled`, `Info` or `Debug`), an **Open config and logs folder** button (opens Explorer on `%LOCALAPPDATA%\cs2tility` with `config.json` selected) and a small **Uninstall...** button.
 - **Logging Levels:** `Disabled` writes no log. `Info` (default) records what the app does: apps detected and closed, vibrance changes, core and priority changes, list edits, update checks, Region Selector changes, install and uninstall steps and errors. `Debug` adds detailed diagnostics: the settings applied to each detected app, why a vibrance level was chosen, config saves, denied affinity/priority changes, update version comparison and environment details.
 - **Custom Tray Icon with Built-In Fallback:** Uses `cs2tility.png` (or `cs2tility.ico`) if found next to the script or in `%LOCALAPPDATA%\cs2tility\`. If none exists, it tries to download `cs2tility.png` from the root of this repository into `%LOCALAPPDATA%\cs2tility\`. If that fails (for example, when offline), it falls back to a small icon embedded in the script, so no external image file is required.
 - **Safe Restoration:** Automatically restores your stock vibrance level when exiting the tray app or logging off Windows.
@@ -31,7 +31,7 @@ A lightweight Windows system tray utility for Counter-Strike 2 and other games. 
 
 ### Option 1: Run from PowerShell (Recommended)
 
-Open **PowerShell** (or **Windows Terminal**) and copy/paste the code below & press enter:
+Open PowerShell (or Windows Terminal) and copy/paste the code below & press enter:
 
 ```powershell
 Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile -ExecutionPolicy Bypass -Command "irm ''https://raw.githubusercontent.com/ranalli/cs2tility/refs/heads/main/cs2tility.ps1'' | iex"'
@@ -42,7 +42,7 @@ exit
 
 ### Option 2: Download and Run Locally (Antivirus-Friendly Fallback)
 
-Open **PowerShell** (or **Windows Terminal**) and copy/paste the code below & press enter:
+If your security software blocks in-memory `irm | iex` execution on new repositories, download the script to `%LOCALAPPDATA%\cs2tility` first and launch it normally. Open PowerShell (or Windows Terminal) and copy/paste the code below & press enter:
 
 ```powershell
 mkdir "$env:LOCALAPPDATA\cs2tility" -Force | Out-Null
@@ -50,6 +50,7 @@ irm "https://raw.githubusercontent.com/ranalli/cs2tility/refs/heads/main/cs2tili
 Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$env:LOCALAPPDATA\cs2tility\cs2tility.ps1`""
 ```
 
+---
 
 ## Usage
 
@@ -112,6 +113,7 @@ All configuration and diagnostic logs are stored in `%LOCALAPPDATA%\cs2tility\`:
 - **`config.json`**: Stores your watched applications list and their settings. Changes made in the manager window are saved automatically. Fields:
   - `TargetLevel` (default `100`): the default vibrance level given to newly added apps, and to apps from older configs that have no level of their own. You can edit it (0–100) in any text editor and restart the app.
   - `AutoCheckUpdates` (default `false`): whether to check GitHub for a new version shortly after startup (the **Check for updates at startup** option in Settings).
+  - `AutoUpdate` (default `false`): install updates found by the startup check without asking. Only used while `AutoCheckUpdates` is `true`.
   - `LogLevel` (default `Info`): `Disabled`, `Info` or `Debug` (the **Logging** drop-down in Settings).
   - `FirstRunDone`: set to `true` once the first-run setup (local copy, Desktop shortcut, startup question) has been done. Set it to `false` to be asked again.
   - `LastPickDir`: the last folder you picked an `.exe` from, used as the file picker's start folder.
@@ -199,4 +201,4 @@ Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $
 
 ## Publishing a New Version (for maintainers)
 
-The updater reads the version number from the `$script:AppVersion = 'x.y.z'` line near the top of `cs2tility.ps1` on the `main` branch. Before you push a new copy to GitHub, increase that number (for example `3.2.1` -> `3.3.0`). Installed copies only offer an update when the published version is higher than their own.
+The updater reads the version number from the `$script:AppVersion = 'x.y.z'` line near the top of `cs2tility.ps1` on the `main` branch. Before you push a new copy to GitHub, increase that number (for example `3.3.1` -> `3.4.0`). Installed copies only offer an update when the published version is higher than their own.
