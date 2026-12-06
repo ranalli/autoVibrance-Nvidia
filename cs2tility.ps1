@@ -341,7 +341,7 @@ public static class RegionPinger
 [Win32Console]::Hide()
 
 # ---------- Paths / config ----------
-$script:AppVersion = '3.6.1'   # bump this when you publish a new copy to GitHub
+$script:AppVersion = '3.6.2'   # bump this when you publish a new copy to GitHub
 $script:RepoUrl    = 'https://raw.githubusercontent.com/ranalli/cs2tility/main/cs2tility.ps1'
 $script:IconUrl    = 'https://raw.githubusercontent.com/ranalli/cs2tility/refs/heads/main/vibrance.ico'
 $script:AppDir     = Join-Path $env:LOCALAPPDATA 'cs2tility'
@@ -1509,6 +1509,37 @@ function Load-SdrConfig([bool]$Force) {
 }
 
 # ----- Windows Firewall -----
+function Convert-IpToLong([string]$Ip) {
+    $b = ([System.Net.IPAddress]::Parse($Ip)).GetAddressBytes()
+    return ([long]$b[0] * 16777216 + [long]$b[1] * 65536 + [long]$b[2] * 256 + [long]$b[3])
+}
+
+# One entry of a firewall rule's RemoteAddresses ("1.2.3.4", "1.2.3.4/255.255.255.255", "1.2.3.0/24",
+# "1.2.3.4-1.2.3.9") as a [start, end] pair of numbers, or $null when it is not an IPv4 address/range.
+# Windows merges neighbouring addresses of a rule into ranges, so the rule can look different from what was created.
+function Convert-FirewallAddressToRange([string]$Text) {
+    $t = $Text.Trim()
+    if (-not $t) { return $null }
+    try {
+        if ($t.Contains('-')) {
+            $parts = $t.Split('-')
+            return @((Convert-IpToLong $parts[0].Trim()), (Convert-IpToLong $parts[1].Trim()))
+        }
+        if ($t.Contains('/')) {
+            $parts = $t.Split('/')
+            $base = Convert-IpToLong $parts[0].Trim()
+            $m = $parts[1].Trim()
+            if ($m.Contains('.')) { $size = 4294967296 - (Convert-IpToLong $m) }
+            else { $size = [long][Math]::Pow(2, (32 - [int]$m)) }
+            if ($size -lt 1) { $size = 1 }
+            $start = $base - ($base % $size)
+            return @($start, ($start + $size - 1))
+        }
+        $n = Convert-IpToLong $t
+        return @($n, $n)
+    } catch { return $null }
+}
+
 # Reads (without administrator rights) which regions currently have block rules
 function Read-FirewallRuleState {
     $state = @{}
@@ -1520,13 +1551,15 @@ function Read-FirewallRuleState {
                 if ($n -match '^CS2RegionPicker_([a-z0-9]+)_(tcp|udp)_out$') {
                     $id = $Matches[1].ToLowerInvariant()
                     if (-not $state.ContainsKey($id)) {
-                        $state[$id] = @{ Enabled = $false; Ips = (New-Object 'System.Collections.Generic.HashSet[string]') }
+                        $state[$id] = @{ Enabled = $false; Ips = (New-Object 'System.Collections.Generic.HashSet[string]'); Ranges = (New-Object System.Collections.ArrayList) }
                     }
                     # Direction 2 = outbound, Action 0 = block
                     if ($r.Enabled -and ([int]$r.Direction -eq 2) -and ([int]$r.Action -eq 0)) {
                         $state[$id].Enabled = $true
                         foreach ($a in ([string]$r.RemoteAddresses).Split(',')) {
                             $ip = $a.Trim()
+                            $rng = Convert-FirewallAddressToRange $ip
+                            if ($rng) { [void]$state[$id].Ranges.Add($rng) }
                             $slash = $ip.IndexOf('/')
                             if ($slash -gt 0) { $ip = $ip.Substring(0, $slash) }
                             if ($ip) { [void]$state[$id].Ips.Add($ip) }
@@ -1549,12 +1582,17 @@ function Update-RegionRuleState {
         $p.Stale = $false
         if ($state.ContainsKey($p.Id) -and $state[$p.Id].Enabled) {
             $p.Blocked = $true
-            $have = $state[$p.Id].Ips
-            $same = ($have.Count -eq $p.Ips.Count)
-            if ($same) {
-                foreach ($ip in $p.Ips) { if (-not $have.Contains($ip)) { $same = $false; break } }
+            # Stale only when one of the region's current addresses is not covered by the rule
+            # (the rule may list ranges, so a plain list comparison would wrongly report a difference)
+            $missing = @()
+            foreach ($ip in $p.Ips) {
+                $n = Convert-IpToLong $ip
+                $hit = $false
+                foreach ($r in $state[$p.Id].Ranges) { if ($n -ge $r[0] -and $n -le $r[1]) { $hit = $true; break } }
+                if (-not $hit) { $missing += $ip }
             }
-            $p.Stale = (-not $same)
+            $p.Stale = ($missing.Count -gt 0)
+            if ($p.Stale) { Write-Log "Region $($p.Id): firewall rule does not cover $($missing -join ', ')." 'Debug' }
         }
     }
     $rg.Orphans = @($state.Keys | Where-Object { -not $known.ContainsKey($_) }).Count
@@ -3332,4 +3370,3 @@ try {
     try { $script:Mutex.ReleaseMutex() } catch { }
     Write-Log 'Exited.'
 }
-
