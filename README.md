@@ -16,6 +16,7 @@ A lightweight Windows system tray utility that automatically boosts **NVIDIA Dig
 - **Extended and Legacy NvAPI Support:** Uses the extended Digital Vibrance API and automatically falls back to the legacy API when the extended call fails (seen on some newer GPUs). Your 0-100% value is scaled onto whichever range the driver reports.
 - **System Tray Manager:** Double-click the tray icon (or right-click -> **Open / Manage list**) to add or remove `.exe` files from your watch list. Closing the window just hides it; the app keeps running in the tray, and the tray tooltip shows the current state (`Stock` or `Active (NN%)`).
 - **Smart File Picker Start Folder:** When you click **Add...**, the picker opens in the folder containing `cs2.exe` if Counter-Strike 2 is found (running process or any Steam library folder) and `cs2.exe` is not yet in your list. Otherwise it opens in the last folder you picked an `.exe` from.
+- **Check for Updates:** Right-click the tray icon and choose **Check for Updates...** to compare your installed version (shown in the manager window's title bar) with the latest script published on GitHub. If a newer version exists you are asked whether to download it; the script is syntax-checked, replaces the running copy (and the autostart copy, if there is one), and the app restarts itself. Optionally tick **Check for updates at startup** for a silent check shortly after launch.
 - **Single Instance:** Launching a second copy shows a notice instead of starting a duplicate.
 - **Self-Installing Autostart:** Toggle **Launch at Startup** from the tray menu to save a local copy to `%LOCALAPPDATA%\NVVibrance` and register a Windows Startup shortcut automatically.
 - **Custom Tray Icon with Built-In Fallback:** Uses `vibrance.png` (or `vibrance.ico`) if found next to the script or in `%LOCALAPPDATA%\NVVibrance\`. If none exists, it tries to download `vibrance.png` from this repository into `%LOCALAPPDATA%\NVVibrance\`. If that fails (for example, when offline), it falls back to a small icon embedded in the script, so no external image file is required.
@@ -63,7 +64,8 @@ Start-Process powershell -ArgumentList '-NoProfile -ExecutionPolicy Bypass -Wind
    - **Disable Core 0** checkbox: click to quickly remove CPU Core 0 from that app's processor affinity while it runs.
    - **Cores / Priority...** (or double-click a row): choose exactly which cores the app may use and set its process priority. Select several apps first to apply the same settings to all of them.
 5. To remove apps, select them and click **Remove** (or press `Delete`).
-6. Right-click the tray icon and check **Launch at Startup** if you want the monitor to start automatically with Windows.
+6. Right-click the tray icon and choose **Check for Updates...** whenever you want to see if a new version has been published.
+7. Right-click the tray icon and check **Launch at Startup** if you want the monitor to start automatically with Windows.
 
 > **Note:** Changing CPU affinity or priority can be denied for protected or anti-cheat processes unless the script is run elevated. Such failures are ignored silently and do not affect the vibrance feature.
 
@@ -75,6 +77,7 @@ All configuration and diagnostic logs are stored in `%LOCALAPPDATA%\NVVibrance\`
 
 - **`config.json`**: Stores your watched applications list and their settings. Changes made in the manager window are saved automatically. Fields:
   - `TargetLevel` (default `100`): the default vibrance level given to newly added apps, and to apps from older configs that have no level of their own. You can edit it (0–100) in any text editor and restart the app.
+  - `AutoCheckUpdates` (default `false`): whether to check GitHub for a new version shortly after startup (the **Check for updates at startup** tray option).
   - `LastPickDir`: the last folder you picked an `.exe` from, used as the file picker's start folder.
   - `Apps`: the watch list. Each entry has `Name` (process name without `.exe`), `Path`, `Vibrance` (`true`/`false`), `VibranceLevel` (`0`-`100`), `DisabledCores` (list of logical core numbers to disable, starting at `0`) and `Priority` (`Default`, `Idle`, `BelowNormal`, `Normal`, `AboveNormal` or `High`). Older configs with a `DisableCore0` flag are converted automatically.
 - **`vibrance_log.txt`**: Logs GPU detection, display updates, per-app level changes, core/affinity changes, priority changes, and any NvAPI errors (automatically rotated at 1 MB).
@@ -86,6 +89,7 @@ Example `config.json`:
 {
   "TargetLevel": 100,
   "LastPickDir": "C:\\Games",
+  "AutoCheckUpdates": false,
   "Apps": [
     {
       "Name": "cs2",
@@ -101,8 +105,32 @@ Example `config.json`:
 
 ---
 
+## Uninstall
+
+1. **Exit the app first.** Right-click the tray icon and choose **Exit**. This restores your stock vibrance level before the app closes.
+2. **Remove everything with one command.** Open **PowerShell** and paste this single line. It stops any leftover copy, removes the Startup shortcut, and deletes the `%LOCALAPPDATA%\NVVibrance` folder (the saved script copy, `config.json`, logs and any downloaded icon):
+
+```powershell
+Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*NVVibranceMonitor*' -and $_.ProcessId -ne $PID } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }; Start-Sleep -Seconds 1; Remove-Item "$([Environment]::GetFolderPath('Startup'))\NVVibranceMonitor.lnk" -Force -ErrorAction SilentlyContinue; Remove-Item "$env:LOCALAPPDATA\NVVibrance" -Recurse -Force -ErrorAction SilentlyContinue
+```
+
+> **Notes:**
+> - If you saved `NVVibranceMonitor.ps1` somewhere else (for example your Downloads folder), delete that file manually. The command above only removes the copy in `%LOCALAPPDATA%\NVVibrance`.
+> - If the app was force-closed while vibrance was boosted, it could not restore your stock level. Reset it in **NVIDIA Control Panel** > **Adjust desktop color settings** (or reboot) if the colors still look too saturated.
+> - Any CPU core or priority changes the app made only last for the running game and are gone once that game restarts.
+
+**Prefer to do it by hand?** Right-click the tray icon and untick **Launch at Startup**, choose **Exit**, then delete the `%LOCALAPPDATA%\NVVibrance` folder.
+
+---
+
 ## Requirements
 
 - **OS:** Windows 10 or Windows 11 (64-bit)
 - **PowerShell:** Windows PowerShell 5.1 or newer (built into Windows)
 - **Hardware:** NVIDIA GPU with NVIDIA display drivers installed (`nvapi64.dll`)
+
+---
+
+## Publishing a New Version (for maintainers)
+
+The updater reads the version number from the `$script:AppVersion = 'x.y.z'` line near the top of `NVVibranceMonitor.ps1` on the `main` branch. Before you push a new copy to GitHub, increase that number (for example `2.0.0` -> `2.1.0`). Installed copies only offer an update when the published version is higher than their own.
