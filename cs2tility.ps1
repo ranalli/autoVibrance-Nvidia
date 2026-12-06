@@ -20,7 +20,7 @@
   - Only touches displays that are driven by an NVIDIA GPU (the AMD iGPU is ignored).
   - Tray icon: double-click (or right-click > Open) to manage the list.
   - Config + log: %LOCALAPPDATA%\cs2tility\ (config.json, cs2tility_log.txt)
-  - Optional custom icon: put cs2tility.png (or cs2tility.ico) next to this script or in %LOCALAPPDATA%\cs2tility\.
+  - Icon: vibrance.ico is downloaded from the repository on first run; a custom cs2tility.ico / cs2tility.png next to the script is used instead.
   - Settings (tray menu > Settings..., or the Settings... button): Launch at Startup, update checks, log level
     (Disabled / Info / Debug) and Uninstall.
   - First run: saves a copy of this script to %LOCALAPPDATA%\cs2tility, adds a Desktop shortcut and asks whether
@@ -341,9 +341,9 @@ public static class RegionPinger
 [Win32Console]::Hide()
 
 # ---------- Paths / config ----------
-$script:AppVersion = '3.5.1'   # bump this when you publish a new copy to GitHub
+$script:AppVersion = '3.6.1'   # bump this when you publish a new copy to GitHub
 $script:RepoUrl    = 'https://raw.githubusercontent.com/ranalli/cs2tility/main/cs2tility.ps1'
-$script:IconUrl    = 'https://github.com/ranalli/cs2tility/blob/main/vibrance.ico'
+$script:IconUrl    = 'https://raw.githubusercontent.com/ranalli/cs2tility/refs/heads/main/vibrance.ico'
 $script:AppDir     = Join-Path $env:LOCALAPPDATA 'cs2tility'
 $script:OldAppDir  = Join-Path $env:LOCALAPPDATA 'NVVibrance'   # previous "NV Vibrance Monitor" install
 $script:LocalPs1   = Join-Path $script:AppDir 'cs2tility.ps1'
@@ -359,7 +359,7 @@ $baseDir = if ($PSCommandPath) { Split-Path $PSCommandPath } else { $script:AppD
 $script:LocalIconPng   = Join-Path $baseDir 'cs2tility.png'
 $script:LocalIconIco   = Join-Path $baseDir 'cs2tility.ico'
 $script:AppDataIconPng = Join-Path $script:AppDir 'cs2tility.png'
-$script:AppDataIconIco = Join-Path $script:AppDir 'cs2tility.ico'
+$script:AppDataIconIco = Join-Path $script:AppDir 'vibrance.ico'   # downloaded from the repository
 
 # Built-in 32x32 PNG tray icon fallback (Base64 encoded)
 $script:EmbeddedIconBase64 = 'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAIoklEQVR4nE2XTa9cx3GGn6ruc87M5f2geCOKpOQoEojIQgxZkYF8AIZlZBMggVf5Cdn4N2Sfdf6CAQMGgmQbBEZWSQzEYSww8CZC/CGJEiNR4qXIe+/MnNPdVZVFjy51MAfTM5ieqlP11vu+LT/727sxjiNfXaqKIPSXMPqAyUysjF01Rr3GGANSClCxcQDVq/3uDhFEBI7SdAXhBAWhQhjuDQ3F3cnDMJBzBkBEEJGrtYqiZHQ4ZOvO6uQGm03i7NK4eXqA+A7xc1QC2O/7WgKKMEQGAqf/xt2JGIgQrDWyO7izD/r8BsHc0BxsZ+DgFj//7zN+8o/32czCN14/5q9+8A5/eGsNdbuPL+BCABEgEaQohBtgvaohBBMWQpiS3b2Xbf/UOWdk/wdJlbDCweoGv/1sy49+fI9HF8J4OPJv733Bpv073/rrt5hii6RMeCBuEACBOLgZqj0ZI4CEh0Akwg1tzWnNMQtacyKE2hxQWgvKLERM/PY3j3n6JFhPByzzyPUXRh482LLdLCSFVgphDbeGW8VbxbzRIoiUKN4IAhdjN59jMWOxfL0FvWfbzYyqknQgYsCmm1zsJrY+EgPUCgfrFReXl7z7/T9gPLzNpV2wPjyitdoxFIEERATDkPjoow85OT4Eq6gEeXVAmQsejWxmJE0dwR1HTMOKWmZkOOTvf/o+P7v/kLxeYetEKYBVjq+tuH3rDj/5519z9vkZb7zxe2w2u15uVdx6Ww80cXlxxnfeOeX0+gnz5RlTFrKumZeK/MvfvB7DlCGEJAlVcJyDw0P+9eef8Hf/8Bk+JRrOtFojscKXhfVY8FJpDcxhMVBgNUCrMCRIwKHA794R3vrWTU5fGPnyi8ecHI+88+27zLst2avgqaAxQh3QvIODhc+3N/jpf+1gFKZVYooRr4bElpy9A2gQxiHhnjm99iLTIDx7/JA//c4d/uyP3iDbluPhS1aToDnhzbCXj9AkMBdYGuoWmIFVR0MIF1pTHj+tfPb4EtEgTAgPFFACcCKC5oGMionw3e9/jzwkrp8If/nnb/Pq7YHXbmdOj5TDSRilkcUYkzMItFqppZCtOqLgERQqeNDSmtpWkDIa8Jxmnl+x541NdcbpGvd+8Z+cPfqAl46EefuEpjNRdmhrBAIheEBzR6QzppmTo4GljIgwt4U8DmzmNU8uYLbOaPK16BGBAEmFaoHmRLjz6ccPGEN59aXrXJ8UKQvUGZWJ1gJzx6O/Q2DhWDGytUA0Y2IoRpI1937xmH+695CtGKpCuBMIipBT6uWQxPHxxJMvzyGcm+uJ+VnhrbsvsxbFtg1xYdcKER3YSCKCHtydMOkJgOJqiBSSJc6fBZu5ISdKVLkqf0QQsheaZvzF994lzj/l/fu/5vxsw5+8dYtvvnJKu7xgkswyz6Q04GZ4xF4RpO/3wBvktlTCAksOuWJz5ezphjkgREgacKUVQqtGGgIz55f33+OHP/gm7959m+0z4/RkzaBbthePSesBJGHVaNawCILo1YjA3Wm1kWvdP9FexXalsj445uTIeFyfkqRzxJVCDpmggQpWCmt7RKqF4+NjyvYJlo0pN3a7gqYBrxAe+wQMD7oSemDNydVWEIXUDC8H5INDXry14L95wMEwYTah0UhRCQ0WhxBl0OBklRlmQWtlmZ+gmveAEywyYn2s3bwHFsU9sIAIpXoiNwOJBjhGxubGUmaWYhgJkgOOi2IkijvXr61oz55xPStWglacINGohCjmstd/76CzfYWli53tdcLMybU5qAFBkwYhDHlgGoXIilMJHEPxNCIYNs/88Zuv8O1Xj6hlJtpX9CSI0Mu9x1AnOr8CcLMgQgiB1oLcLNAQRLxvbI55EAIeIGr7sVOMruO1LLx8esStk0N282U3GXucoLKfdelV3RNOeE/IPPpEiWINcmuOiBPihCilFD786BFmEKqEg4ozqLCUQk4jSTP33vsfXsqvcfMwIyGoKq3WznLB3gd2womQnsBXUyAQ4dTqaDOnWlBbUM2Zl0ptjiOoZiCTJVG3WyYKGpXp8IBPL+E/3v8/dgXMM9udUZtQKtQSWHFaCWoJWu2mp9Wg1v5d3a+1VqPURqlGrc4wrJhWIwQ0FyStiSZMwOgNtR3buWBHK95/vPDJZ1/STCglME89eAta7YG99c/WOhiv7gZuQa5uRDiCExp4aTSHQEiaqKVx8+SI33/lOh9//JCHT2fquOKiOYXMrx5e8js3XsBdiGp4bSAB3lsQ0hHv8dysGt3yl+rohkwB3I3WnMsSfL5ZKFkhN9ay483ba948Fb77xil3DpTRC2MCcuKXzxofzIkiid1uR7OgeGYhUUKZLdiZsDjMLswuLCbsXCihaLPAvI9HNWGzVJbSSCqELZxMws3jNXb5jNEKr985QUtFSiERLKH86sNPKbVPS3OnWdAMmhnVoHlQzLjCmzm19bXavvezwRzKYoK7kSLw3cKN1UC2ShRDinHz8Ii3736D04M1akZKibMnG0qtWEBpTqmNZY+r1pxmHYS19ZFs1kfdLcjRgkoQmigMfHG+5XJX0aQcJ+G1F4/w7Y6IAHNWK+PlkyOqZO7/7wdYCtIqsSsViYpKooURBBJ95n1vYIK9CgYgQTMnh0GJgGlia8qDR19gEUwYr9++weEoUCsWQo5EbGd0PXD+5EtEleZ0ydVOUAS4dJct7PlA6JK/B2GgnSEdspuT8kgJ5ZOzc87OK3lKDGHcuDahXrAIKgMSQXgjheHmVN87otxPO450semRScHVqesryx8oTuDhuAe51YZHpqnybNcwVSSEKSvSFgoLHgMpEu6G7kVEc8JSJhBE+2kqmfd5FyMENOy5l/Su6iLsTYngIeRhmNjMOzbFuNguyJCppfHCjRNGgWWZiZT6mc+D5A3LFZOOm871QatGM8NdMfzKObHnfnBCBFJARPeHEfw/IbuRQ/ft1WYAAAAASUVORK5CYII='
@@ -762,7 +762,8 @@ function New-AppShortcut([string]$LnkPath) {
     $lnk.WorkingDirectory = $script:AppDir
     $lnk.Description = 'cs2tility'
     $lnk.WindowStyle = 7
-    if (Test-Path $script:ShortcutIco) { $lnk.IconLocation = ('{0},0' -f $script:ShortcutIco) }
+    if (Test-Path $script:AppDataIconIco) { $lnk.IconLocation = ('{0},0' -f $script:AppDataIconIco) }
+    elseif (Test-Path $script:ShortcutIco) { $lnk.IconLocation = ('{0},0' -f $script:ShortcutIco) }
     $lnk.Save()
 }
 
@@ -1222,40 +1223,34 @@ function Convert-BitmapToIcon([System.Drawing.Bitmap]$SourceBmp) {
 $script:Tray = New-Object System.Windows.Forms.NotifyIcon
 $script:Tray.Icon = [System.Drawing.SystemIcons]::Application
 
-# If no local or AppData icon exists, download cs2tility.png into %LOCALAPPDATA%\cs2tility\
-$hasAnyIcon = (Test-Path $script:LocalIconPng) -or (Test-Path $script:LocalIconIco) -or
-              (Test-Path $script:AppDataIconPng) -or (Test-Path $script:AppDataIconIco)
+# Icon: a custom icon next to the script wins; otherwise vibrance.ico is downloaded into %LOCALAPPDATA%\cs2tility\
+$hasIcon = (Test-Path $script:LocalIconPng) -or (Test-Path $script:LocalIconIco) -or (Test-Path $script:AppDataIconIco)
 
-if (-not $hasAnyIcon) {
+if (-not $hasIcon) {
     try {
-        Invoke-WebRequest -Uri $script:IconUrl -OutFile $script:AppDataIconPng -UseBasicParsing -ErrorAction Stop
-        Write-Log "Downloaded icon to $($script:AppDataIconPng)"
+        try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
+        Invoke-WebRequest -Uri $script:IconUrl -OutFile $script:AppDataIconIco -UseBasicParsing -TimeoutSec 15 -ErrorAction Stop
+        Write-Log "Downloaded icon to $($script:AppDataIconIco)"
     } catch {
+        Remove-Item $script:AppDataIconIco -Force -ErrorAction SilentlyContinue
         Write-Log "Icon download failed (falling back to embedded icon): $($_.Exception.Message)"
     }
 }
 
 $iconLoaded = $false
-foreach ($pngPath in @($script:LocalIconPng, $script:AppDataIconPng)) {
-    if (-not $iconLoaded -and (Test-Path $pngPath)) {
-        try {
-            $src = New-Object System.Drawing.Bitmap($pngPath)
+foreach ($iconPath in @($script:LocalIconIco, $script:LocalIconPng, $script:AppDataIconIco, $script:AppDataIconPng)) {
+    if ($iconLoaded -or -not (Test-Path $iconPath)) { continue }
+    try {
+        if ($iconPath -like '*.ico') {
+            $script:Tray.Icon = New-Object System.Drawing.Icon($iconPath, 32, 32)
+        } else {
+            $src = New-Object System.Drawing.Bitmap($iconPath)
             $script:Tray.Icon = Convert-BitmapToIcon $src
             $src.Dispose()
-            $iconLoaded = $true
-        } catch { Write-Log "PNG icon load failed ($pngPath): $($_.Exception.Message)" }
-    }
-}
-
-if (-not $iconLoaded) {
-    foreach ($icoPath in @($script:LocalIconIco, $script:AppDataIconIco)) {
-        if (-not $iconLoaded -and (Test-Path $icoPath)) {
-            try {
-                $script:Tray.Icon = New-Object System.Drawing.Icon($icoPath)
-                $iconLoaded = $true
-            } catch { Write-Log "ICO icon load failed ($icoPath): $($_.Exception.Message)" }
         }
-    }
+        $iconLoaded = $true
+        Write-Log "Icon loaded from $iconPath" 'Debug'
+    } catch { Write-Log "Icon load failed ($iconPath): $($_.Exception.Message)" }
 }
 
 if (-not $iconLoaded -and $script:EmbeddedIconBase64) {
@@ -2129,6 +2124,12 @@ function Show-RegionSelector {
     $btnClear.Location = New-Object System.Drawing.Point(278, (690 - $sh))
     $btnClear.Anchor = 'Bottom,Left'
 
+    $btnClosest = New-Object System.Windows.Forms.Button
+    $btnClosest.Text = 'Block all but closest'
+    $btnClosest.Size = New-Object System.Drawing.Size(160, 30)
+    $btnClosest.Location = New-Object System.Drawing.Point(386, (690 - $sh))
+    $btnClosest.Anchor = 'Bottom,Left'
+
     $btnApply = New-Object System.Windows.Forms.Button
     $rg.BtnApply = $btnApply
     $btnApply.Text = 'Apply changes'
@@ -2159,7 +2160,7 @@ function Show-RegionSelector {
     $hint.Size = New-Object System.Drawing.Size(1000, 22)
     $hint.Anchor = 'Bottom,Left,Right'
 
-    $f.Controls.AddRange(@($map, $info, $chk, $lst, $btnPing, $btnReload, $btnClear, $btnApply, $btnClose, $status, $hint))
+    $f.Controls.AddRange(@($map, $info, $chk, $lst, $btnPing, $btnReload, $btnClear, $btnClosest, $btnApply, $btnClose, $status, $hint))
 
     $rg.PingTimer = New-Object System.Windows.Forms.Timer
     $rg.PingTimer.Interval = 400
@@ -2249,6 +2250,31 @@ function Show-RegionSelector {
         $rg = $script:Rg
         foreach ($p in @($rg.Pops)) { $p.Want = $false }
         $rg.ClearAll = $true
+        Refresh-RegionUi
+    })
+    $btnClosest.Add_Click({
+        $rg = $script:Rg
+        if ([RegionPinger]::Pending -gt 0) {
+            [void][System.Windows.Forms.MessageBox]::Show($rg.Form, 'Pings are still being measured. Wait until they finish (or press Refresh pings) and try again.', 'CS2 Region Selector')
+            return
+        }
+        $best = $null
+        foreach ($p in @($rg.Pops)) {
+            if ($null -ne $p.Ping -and $p.Ping -ge 0 -and ($null -eq $best -or $p.Ping -lt $best.Ping)) { $best = $p }
+        }
+        if (-not $best) {
+            [void][System.Windows.Forms.MessageBox]::Show($rg.Form, 'No region has answered a ping yet, so the closest one cannot be determined. Try Refresh pings.', 'CS2 Region Selector')
+            return
+        }
+        $others = @($rg.Pops | Where-Object { $_.Id -ne $best.Id }).Count
+        $ans = [System.Windows.Forms.MessageBox]::Show($rg.Form,
+            "Keep only the closest region and block the other $others?`n`nClosest: $($best.Desc) [$($best.Id)] - $($best.Ping) ms`n`nThis only marks the regions; nothing changes until you press Apply changes. With a single region left, matchmaking may take longer or fail to find a match.",
+            'CS2 Region Selector',
+            [System.Windows.Forms.MessageBoxButtons]::OKCancel,
+            [System.Windows.Forms.MessageBoxIcon]::Question)
+        if ($ans -ne [System.Windows.Forms.DialogResult]::OK) { return }
+        foreach ($p in @($rg.Pops)) { $p.Want = ($p.Id -ne $best.Id) }
+        Write-Log "Region selector: marked all regions except $($best.Id) ($($best.Ping) ms) for blocking (not applied yet)."
         Refresh-RegionUi
     })
     $btnApply.Add_Click({ try { Apply-RegionChanges } catch { Write-Log "Region apply error: $($_.Exception.Message)" } })
