@@ -2600,7 +2600,7 @@ function Show-SettingsDialog {
     $dlg.MaximizeBox = $false
     $dlg.StartPosition = 'CenterScreen'
     $dlg.Icon = $form.Icon
-    $dlg.ClientSize = New-Object System.Drawing.Size(390, 292)
+    $dlg.ClientSize = New-Object System.Drawing.Size(390, 330)
 
     $chkStartup = New-Object System.Windows.Forms.CheckBox
     $chkStartup.Text = 'Launch at Startup'
@@ -2618,6 +2618,11 @@ function Show-SettingsDialog {
     $btnUpdate.Text = 'Check for Updates...'
     $btnUpdate.Size = New-Object System.Drawing.Size(160, 28)
     $btnUpdate.Location = New-Object System.Drawing.Point(16, 80)
+
+    $btnFolder = New-Object System.Windows.Forms.Button
+    $btnFolder.Text = 'Open config and logs folder'
+    $btnFolder.Size = New-Object System.Drawing.Size(200, 28)
+    $btnFolder.Location = New-Object System.Drawing.Point(16, 252)
 
     $lblVer = New-Object System.Windows.Forms.Label
     $lblVer.Text = "Installed version: $($script:AppVersion)"
@@ -2653,13 +2658,13 @@ function Show-SettingsDialog {
     $sep.BorderStyle = 'Fixed3D'
     $sep.AutoSize = $false
     $sep.Size = New-Object System.Drawing.Size(358, 2)
-    $sep.Location = New-Object System.Drawing.Point(16, 246)
+    $sep.Location = New-Object System.Drawing.Point(16, 286)
 
     # Deliberately small and plain so it is not clicked by accident
     $btnUninstall = New-Object System.Windows.Forms.Button
     $btnUninstall.Text = 'Uninstall...'
     $btnUninstall.Size = New-Object System.Drawing.Size(76, 22)
-    $btnUninstall.Location = New-Object System.Drawing.Point(16, 258)
+    $btnUninstall.Location = New-Object System.Drawing.Point(16, 298)
     $btnUninstall.FlatStyle = 'Flat'
     $btnUninstall.Font = New-Object System.Drawing.Font($dlg.Font.FontFamily, 7.5)
     $btnUninstall.ForeColor = [System.Drawing.SystemColors]::GrayText
@@ -2667,11 +2672,11 @@ function Show-SettingsDialog {
     $btnClose = New-Object System.Windows.Forms.Button
     $btnClose.Text = 'Close'
     $btnClose.Size = New-Object System.Drawing.Size(90, 28)
-    $btnClose.Location = New-Object System.Drawing.Point(284, 254)
+    $btnClose.Location = New-Object System.Drawing.Point(284, 294)
     $btnClose.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
     $dlg.CancelButton = $btnClose
 
-    $dlg.Controls.AddRange(@($chkStartup, $chkAuto, $btnUpdate, $lblVer, $lblLog, $cmbLog, $lblLogHelp, $sep, $btnUninstall, $btnClose))
+    $dlg.Controls.AddRange(@($chkStartup, $chkAuto, $btnUpdate, $lblVer, $lblLog, $cmbLog, $lblLogHelp, $btnFolder, $sep, $btnUninstall, $btnClose))
 
     $chkStartup.Add_Click({
         try { Set-Startup $chkStartup.Checked }
@@ -2687,6 +2692,21 @@ function Show-SettingsDialog {
         Write-Log "Setting changed: check for updates at startup = $($chkAuto.Checked)"
     })
     $btnUpdate.Add_Click({ Check-ForUpdate $false })
+    $btnFolder.Add_Click({
+        try {
+            if (-not (Test-Path $script:AppDir)) { New-Item -ItemType Directory -Path $script:AppDir -Force | Out-Null }
+            Save-Config   # make sure config.json exists before the folder opens
+            Write-Log "Opening $($script:AppDir) in Explorer." 'Debug'
+            if (Test-Path $script:ConfigPath) {
+                Start-Process -FilePath 'explorer.exe' -ArgumentList ('/select,"{0}"' -f $script:ConfigPath)
+            } else {
+                Start-Process -FilePath 'explorer.exe' -ArgumentList ('"{0}"' -f $script:AppDir)
+            }
+        } catch {
+            Write-Log "Could not open the folder: $($_.Exception.Message)"
+            [void][System.Windows.Forms.MessageBox]::Show("Could not open the folder:`n$($_.Exception.Message)", 'cs2tility')
+        }
+    })
     $cmbLog.Add_SelectedIndexChanged({
         $new = [string]$cmbLog.SelectedItem
         if (-not $new -or $new -eq [string]$script:Config.LogLevel) { return }
