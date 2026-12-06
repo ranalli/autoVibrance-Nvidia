@@ -341,7 +341,7 @@ public static class RegionPinger
 [Win32Console]::Hide()
 
 # ---------- Paths / config ----------
-$script:AppVersion = '3.3.1'   # bump this when you publish a new copy to GitHub
+$script:AppVersion = '3.4.1'   # bump this when you publish a new copy to GitHub
 $script:RepoUrl    = 'https://raw.githubusercontent.com/ranalli/cs2tility/main/cs2tility.ps1'
 $script:IconUrl    = 'https://raw.githubusercontent.com/ranalli/cs2tility/main/cs2tility.png'
 $script:AppDir     = Join-Path $env:LOCALAPPDATA 'cs2tility'
@@ -396,13 +396,14 @@ function Write-LogOnce([string]$Key, [string]$Message) {
 $script:PriorityValues = @('Default', 'Idle', 'BelowNormal', 'Normal', 'AboveNormal', 'High')
 
 function Load-Config {
-    $cfg = [pscustomobject]@{ TargetLevel = 100; LastPickDir = ''; AutoCheckUpdates = $false; AutoUpdate = $false; LogLevel = 'Info'; FirstRunDone = $false; Apps = @() }
+    $cfg = [pscustomobject]@{ TargetLevel = 100; LastPickDir = ''; AutoCheckUpdates = $false; AutoUpdate = $false; AmdEnabled = $true; LogLevel = 'Info'; FirstRunDone = $false; Apps = @() }
     if (Test-Path $script:ConfigPath) {
         try {
             $raw = Get-Content $script:ConfigPath -Raw | ConvertFrom-Json
             if ($null -ne $raw.TargetLevel) { $cfg.TargetLevel = [int]$raw.TargetLevel }
             if ($raw.LastPickDir) { $cfg.LastPickDir = [string]$raw.LastPickDir }
             if ($null -ne $raw.AutoCheckUpdates) { $cfg.AutoCheckUpdates = [bool]$raw.AutoCheckUpdates }
+            if ($null -ne $raw.AmdEnabled) { $cfg.AmdEnabled = [bool]$raw.AmdEnabled }
             if ($null -ne $raw.AutoUpdate) { $cfg.AutoUpdate = [bool]$raw.AutoUpdate }
             if ($null -ne $raw.FirstRunDone) { $cfg.FirstRunDone = [bool]$raw.FirstRunDone }
             if ($raw.LogLevel) {
@@ -466,6 +467,239 @@ if ((-not (Test-Path $script:ConfigPath)) -and (Test-Path $oldConfig)) {
 }
 
 $script:Config = Load-Config
+
+# ---------- AMD (Radeon) support: Saturation through the AMD Display Library (ADL) ----------
+# Compiled separately and inside try/catch: if anything about it fails, NVIDIA support is unaffected.
+$script:AmdSource = @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+
+public class AmdDisplayInfo
+{
+    public int Adapter;
+    public int Display;
+    public int Min;
+    public int Max;
+    public int Def;
+    public int Orig;
+    public bool Boosted;
+}
+
+public static class AmdVibrance
+{
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    delegate IntPtr AdlAlloc(int size);
+
+    [DllImport("atiadlxx.dll", CallingConvention = CallingConvention.Cdecl)] static extern int ADL_Main_Control_Create(AdlAlloc cb, int enumConnected);
+    [DllImport("atiadlxx.dll", CallingConvention = CallingConvention.Cdecl)] static extern int ADL_Main_Control_Destroy();
+    [DllImport("atiadlxx.dll", CallingConvention = CallingConvention.Cdecl)] static extern int ADL_Adapter_NumberOfAdapters_Get(out int count);
+    [DllImport("atiadlxx.dll", CallingConvention = CallingConvention.Cdecl)] static extern int ADL_Adapter_AdapterInfo_Get(IntPtr info, int size);
+    [DllImport("atiadlxx.dll", CallingConvention = CallingConvention.Cdecl)] static extern int ADL_Adapter_ASICFamilyType_Get(int adapter, out int types, out int valids);
+    [DllImport("atiadlxx.dll", CallingConvention = CallingConvention.Cdecl)] static extern int ADL_Display_DisplayInfo_Get(int adapter, ref int count, out IntPtr info, int forceDetect);
+    [DllImport("atiadlxx.dll", CallingConvention = CallingConvention.Cdecl)] static extern int ADL_Display_Color_Get(int adapter, int display, int colorType, out int cur, out int def, out int min, out int max, out int step);
+    [DllImport("atiadlxx.dll", CallingConvention = CallingConvention.Cdecl)] static extern int ADL_Display_Color_Set(int adapter, int display, int colorType, int value);
+
+    const int ADL_DISPLAY_COLOR_SATURATION = 4;   // (1 << 2)
+    const int ADAPTERINFO_SIZE = 1572;             // sizeof(AdapterInfo)
+    const int DISPLAYINFO_SIZE = 552;              // sizeof(ADLDisplayInfo)
+
+    static AdlAlloc _alloc = new AdlAlloc(Alloc);
+    static IntPtr Alloc(int size) { return Marshal.AllocCoTaskMem(size); }
+
+    static List<AmdDisplayInfo> _displays = new List<AmdDisplayInfo>();
+    static bool _init = false;
+    public static string GpuName = "";
+    public static string Status = "";
+    public static bool Available { get { return _displays.Count > 0; } }
+    public static int DisplayCount { get { return _displays.Count; } }
+
+    // True when the name looks like a dedicated Radeon card (used only if the driver cannot tell)
+    static bool NameLooksDiscrete(string name)
+    {
+        if (string.IsNullOrEmpty(name)) return false;
+        string n = name.ToLowerInvariant();
+        if (Regex.IsMatch(n, @"\brx\s?\d")) return true;
+        if (n.Contains("radeon pro") || n.Contains("radeon vii") || n.Contains("frontier")) return true;
+        if (Regex.IsMatch(n, @"\br[579]\s?\d{3}")) return true;
+        return false;
+    }
+
+    static bool IsDiscrete(int adapter, string name)
+    {
+        try
+        {
+            int types, valids;
+            if (ADL_Adapter_ASICFamilyType_Get(adapter, out types, out valids) == 0 && (valids & 3) != 0)
+            {
+                if ((types & 2) != 0) return false;   // ADL_ASIC_INTEGRATED
+                if ((types & 1) != 0) return true;    // ADL_ASIC_DISCRETE
+            }
+        }
+        catch (Exception) { }
+        return NameLooksDiscrete(name);
+    }
+
+    // Finds AMD displays that are driven by a DEDICATED Radeon GPU. Integrated (iGPU) adapters are ignored.
+    public static string Detect()
+    {
+        _displays.Clear();
+        GpuName = "";
+        StringBuilder note = new StringBuilder();
+        try
+        {
+            int rc = ADL_Main_Control_Create(_alloc, 1);
+            if (rc != 0) { Status = "ADL could not start (code " + rc + ")"; return Status; }
+            _init = true;
+
+            int n;
+            if (ADL_Adapter_NumberOfAdapters_Get(out n) != 0 || n < 1) { Status = "No AMD adapters reported"; return Status; }
+
+            int total = ADAPTERINFO_SIZE * n;
+            IntPtr buf = Marshal.AllocCoTaskMem(total);
+            try
+            {
+                byte[] zero = new byte[total];
+                Marshal.Copy(zero, 0, buf, total);
+                if (ADL_Adapter_AdapterInfo_Get(buf, total) != 0) { Status = "ADL adapter list failed"; return Status; }
+
+                Dictionary<int, bool> seen = new Dictionary<int, bool>();
+                for (int pass = 0; pass < 2 && _displays.Count == 0; pass++)
+                {
+                    // pass 0: only displays that ADL assigns to that very adapter entry; pass 1: any display of the GPU
+                    for (int i = 0; i < n; i++)
+                    {
+                        IntPtr p = IntPtr.Add(buf, i * ADAPTERINFO_SIZE);
+                        int idx = Marshal.ReadInt32(p, 4);
+                        int vendor = Marshal.ReadInt32(p, 276);
+                        int present = Marshal.ReadInt32(p, 792);
+                        if (vendor != 1002 && vendor != 0x1002) continue;
+                        if (present != 1) continue;
+                        string name = Marshal.PtrToStringAnsi(IntPtr.Add(p, 280));
+                        if (pass == 0)
+                        {
+                            bool disc = IsDiscrete(idx, name);
+                            note.Append(name + (disc ? " [dedicated]; " : " [integrated, ignored]; "));
+                            if (!disc) continue;
+                        }
+                        else if (!IsDiscrete(idx, name)) continue;
+
+                        int num = 0;
+                        IntPtr di;
+                        if (ADL_Display_DisplayInfo_Get(idx, ref num, out di, 0) != 0 || di == IntPtr.Zero) continue;
+                        try
+                        {
+                            for (int d = 0; d < num; d++)
+                            {
+                                IntPtr q = IntPtr.Add(di, d * DISPLAYINFO_SIZE);
+                                int logical = Marshal.ReadInt32(q, 0);
+                                int owner = Marshal.ReadInt32(q, 8);
+                                int value = Marshal.ReadInt32(q, 548);
+                                if ((value & 3) != 3) continue;                 // connected and mapped
+                                if (pass == 0 && owner != idx) continue;
+                                if (seen.ContainsKey(logical)) continue;
+
+                                int cur, def, min, max, step;
+                                if (ADL_Display_Color_Get(idx, logical, ADL_DISPLAY_COLOR_SATURATION, out cur, out def, out min, out max, out step) != 0) continue;
+                                if (max <= min) continue;
+                                AmdDisplayInfo ad = new AmdDisplayInfo();
+                                ad.Adapter = idx; ad.Display = logical; ad.Min = min; ad.Max = max; ad.Def = def; ad.Orig = cur;
+                                _displays.Add(ad);
+                                seen[logical] = true;
+                                if (GpuName.Length == 0) GpuName = name;
+                            }
+                        }
+                        finally { Marshal.FreeCoTaskMem(di); }
+                    }
+                }
+            }
+            finally { Marshal.FreeCoTaskMem(buf); }
+        }
+        catch (DllNotFoundException) { Status = "No AMD display driver (atiadlxx.dll) found"; return Status; }
+        catch (EntryPointNotFoundException) { Status = "The AMD driver does not offer the required ADL functions"; return Status; }
+        catch (Exception ex) { Status = "AMD detection failed: " + ex.Message; return Status; }
+
+        if (_displays.Count == 0) Status = "No display on a dedicated AMD GPU. " + note.ToString().Trim();
+        else Status = GpuName + ": " + _displays.Count + " display(s) with Saturation control. " + note.ToString().Trim();
+        return Status;
+    }
+
+    // percent (0-100) is scaled onto the driver's saturation range; stock restores the value found before boosting.
+    public static string Apply(int percent, bool stock)
+    {
+        if (_displays.Count == 0) return "AMD: no display to update";
+        int ok = 0;
+        StringBuilder sb = new StringBuilder();
+        foreach (AmdDisplayInfo d in _displays)
+        {
+            try
+            {
+                int target;
+                if (stock)
+                {
+                    if (!d.Boosted) continue;
+                    target = d.Orig;
+                }
+                else
+                {
+                    if (!d.Boosted)
+                    {
+                        int cur, def, min, max, step;
+                        if (ADL_Display_Color_Get(d.Adapter, d.Display, ADL_DISPLAY_COLOR_SATURATION, out cur, out def, out min, out max, out step) == 0) d.Orig = cur;
+                        else d.Orig = d.Def;
+                    }
+                    if (percent < 0) percent = 0;
+                    if (percent > 100) percent = 100;
+                    target = d.Min + (int)Math.Round((d.Max - d.Min) * (percent / 100.0));
+                }
+                int r = ADL_Display_Color_Set(d.Adapter, d.Display, ADL_DISPLAY_COLOR_SATURATION, target);
+                if (r == 0)
+                {
+                    d.Boosted = !stock;
+                    ok++;
+                    sb.Append("display " + d.Display + " saturation -> " + target + "; ");
+                }
+                else sb.Append("display " + d.Display + " set failed (code " + r + "); ");
+            }
+            catch (Exception ex) { sb.Append("display " + d.Display + ": " + ex.Message + "; "); }
+        }
+        if (ok == 0 && sb.Length == 0) return "AMD: nothing to restore";
+        return "AMD " + (stock ? "stock" : "saturation " + percent + "%") + ": " + sb.ToString().Trim();
+    }
+
+    public static void Shutdown()
+    {
+        try { if (_init) { ADL_Main_Control_Destroy(); _init = false; } } catch (Exception) { }
+    }
+}
+'@
+
+function Initialize-Amd {
+    $script:AmdAvailable = $false
+    $script:AmdGpuName = ''
+    if (-not (Test-Path (Join-Path $env:SystemRoot 'System32\atiadlxx.dll'))) {
+        Write-Log 'AMD detection: no AMD display driver (atiadlxx.dll) installed.' 'Debug'
+        return
+    }
+    try {
+        Add-Type -Language CSharp -TypeDefinition $script:AmdSource -ErrorAction Stop
+    } catch {
+        Write-Log "AMD support could not be loaded: $($_.Exception.Message)"
+        return
+    }
+    try {
+        $status = [AmdVibrance]::Detect()
+        $script:AmdAvailable = [bool][AmdVibrance]::Available
+        $script:AmdGpuName = [string][AmdVibrance]::GpuName
+        Write-Log "AMD detection: $status" $(if ($script:AmdAvailable) { 'Info' } else { 'Debug' })
+    } catch {
+        Write-Log "AMD detection failed: $($_.Exception.Message)"
+    }
+}
+
+Initialize-Amd
 $script:Active = $false
 $script:Exiting = $false
 $script:SuppressSlider = $false
@@ -564,32 +798,32 @@ function Show-FirstRunDialog {
     $d.MaximizeBox = $false
     $d.StartPosition = 'CenterScreen'
     $d.TopMost = $true
-    $d.ClientSize = New-Object System.Drawing.Size(420, 244)
+    $d.ClientSize = New-Object System.Drawing.Size(420, 298)
     try { $d.Icon = $script:Tray.Icon } catch { }
 
     $lbl = New-Object System.Windows.Forms.Label
-    $lbl.Text = "cs2tility was saved to:`n$($script:AppDir)`nand a shortcut was added to your Desktop.`n`nChoose your first-run settings (you can change them later in Settings):"
+    $lbl.Text = "Welcome to CS2tility.  A quick script designed to manage vibrance levels & region selection.  Thank you for downloading! You can access the app any time via your systray.`n`nIt was saved to $($script:AppDir) and a shortcut was added to your Desktop.`n`nChoose your first-run settings (you can change them later in Settings):"
     $lbl.AutoSize = $false
-    $lbl.Size = New-Object System.Drawing.Size(392, 78)
+    $lbl.Size = New-Object System.Drawing.Size(392, 132)
     $lbl.Location = New-Object System.Drawing.Point(14, 12)
 
     $c1 = New-Object System.Windows.Forms.CheckBox
     $c1.Text = 'Launch at Startup'
     $c1.AutoSize = $true
     $c1.Checked = $true
-    $c1.Location = New-Object System.Drawing.Point(20, 98)
+    $c1.Location = New-Object System.Drawing.Point(20, 152)
 
     $c2 = New-Object System.Windows.Forms.CheckBox
     $c2.Text = 'Check for updates at startup'
     $c2.AutoSize = $true
     $c2.Checked = $true
-    $c2.Location = New-Object System.Drawing.Point(20, 128)
+    $c2.Location = New-Object System.Drawing.Point(20, 182)
 
     $c3 = New-Object System.Windows.Forms.CheckBox
     $c3.Text = 'Install updates automatically'
     $c3.AutoSize = $true
-    $c3.Checked = $true
-    $c3.Location = New-Object System.Drawing.Point(44, 158)
+    $c3.Checked = $false
+    $c3.Location = New-Object System.Drawing.Point(44, 212)
 
     $c2.Add_CheckedChanged({
         $c3.Enabled = $c2.Checked
@@ -599,7 +833,7 @@ function Show-FirstRunDialog {
     $btn = New-Object System.Windows.Forms.Button
     $btn.Text = 'Continue'
     $btn.Size = New-Object System.Drawing.Size(110, 30)
-    $btn.Location = New-Object System.Drawing.Point(296, 198)
+    $btn.Location = New-Object System.Drawing.Point(296, 252)
     $btn.DialogResult = [System.Windows.Forms.DialogResult]::OK
     $d.AcceptButton = $btn
 
@@ -637,6 +871,55 @@ function Invoke-FirstRun {
     Write-Log "First run: launch at startup=$($choice.Startup), check for updates at startup=$($script:Config.AutoCheckUpdates), auto-update=$($script:Config.AutoUpdate)."
     $script:Config.FirstRunDone = $true
     Save-Config
+
+    # Open the manager window and offer to add Counter-Strike 2 automatically
+    try { Show-FirstRunCs2Prompt } catch { Write-Log "First run: CS2 prompt failed: $($_.Exception.Message)" }
+}
+
+function Show-FirstRunCs2Prompt {
+    Refresh-List
+    $form.Show()
+    $form.WindowState = 'Normal'
+    $form.Activate()
+
+    $ans = [System.Windows.Forms.MessageBox]::Show($form,
+        "Do you want cs2tility to find Counter-Strike 2 and add it to your list automatically?`n`nChoose No to add apps yourself with the Add... button.",
+        'cs2tility - Add Counter-Strike 2',
+        [System.Windows.Forms.MessageBoxButtons]::YesNo,
+        [System.Windows.Forms.MessageBoxIcon]::Question)
+    if ($ans -ne [System.Windows.Forms.DialogResult]::Yes) { Write-Log 'First run: CS2 will be added manually.'; return }
+
+    $dir = $null
+    try { $dir = Find-CS2Folder } catch { Write-Log "First run: CS2 lookup failed: $($_.Exception.Message)" }
+    $exe = if ($dir) { Join-Path $dir 'cs2.exe' } else { $null }
+    if (-not $exe -or -not (Test-Path $exe)) {
+        Write-Log 'First run: Counter-Strike 2 was not found.'
+        [void][System.Windows.Forms.MessageBox]::Show($form,
+            "Counter-Strike 2 could not be found. Use the Add... button to pick cs2.exe yourself.",
+            'cs2tility')
+        return
+    }
+
+    $already = $false
+    foreach ($a in @($script:Config.Apps)) { if (([string]$a.Name) -ieq 'cs2') { $already = $true; break } }
+    if (-not $already) {
+        $apps = New-Object System.Collections.ArrayList
+        foreach ($a in @($script:Config.Apps)) { [void]$apps.Add($a) }
+        [void]$apps.Add([pscustomobject]@{
+            Name          = 'cs2'
+            Path          = $exe
+            DisabledCores = [int[]]@(0)
+            CoresEnabled  = $false
+            Priority      = 'Default'
+            Vibrance      = $true
+            VibranceLevel = [int]$script:Config.TargetLevel
+        })
+        $script:Config.Apps = @($apps)
+        $script:Config.LastPickDir = $dir
+        Save-Config
+        Write-Log "First run: added cs2.exe automatically ($exe)."
+    }
+    Refresh-List
 }
 
 # ---------- Update check (downloads the published script from GitHub) ----------
@@ -733,7 +1016,17 @@ function Set-Vibrance([bool]$High, [int]$Level = 100) {
     $result = [NvVibrance]::Apply($Level, (-not $High))
     $label = if ($High) { "HIGH ($Level%)" } else { 'STOCK' }
     Write-Log "Vibrance $label : $result"
-    if ($result -notmatch '->') {
+
+    # AMD dedicated GPU: the same level is applied as Saturation
+    $amdHandled = $false
+    if ($script:AmdAvailable -and [bool]$script:Config.AmdEnabled) {
+        try {
+            $amdResult = [AmdVibrance]::Apply($Level, (-not $High))
+            Write-Log "Vibrance $label : $amdResult"
+            if ($amdResult -match '->|nothing to restore') { $amdHandled = $true }
+        } catch { Write-Log "AMD apply failed: $($_.Exception.Message)" }
+    }
+    if ($result -notmatch '->' -and -not $amdHandled -and -not $script:AmdAvailable) {
         $script:Tray.ShowBalloonTip(4000, 'cs2tility', $result, [System.Windows.Forms.ToolTipIcon]::Warning)
     }
 }
@@ -1098,6 +1391,30 @@ function Get-DictVal($Dict, [string]$Key) {
 }
 
 # ----- Valve server list -----
+# Valve's list sometimes carries a wrong position for a region (e.g. "Datapacket London" far from London).
+# If the description names one of these cities but the position is far away, the city's position is used.
+$script:CityFix = @(
+    @{ Name = 'London';    Lon =  -0.12; Lat = 51.51 },
+    @{ Name = 'Amsterdam'; Lon =   4.90; Lat = 52.37 },
+    @{ Name = 'Frankfurt'; Lon =   8.68; Lat = 50.11 },
+    @{ Name = 'Paris';     Lon =   2.35; Lat = 48.86 },
+    @{ Name = 'Madrid';    Lon =  -3.70; Lat = 40.42 },
+    @{ Name = 'Stockholm'; Lon =  18.07; Lat = 59.33 },
+    @{ Name = 'Warsaw';    Lon =  21.01; Lat = 52.23 },
+    @{ Name = 'Vienna';    Lon =  16.37; Lat = 48.21 },
+    @{ Name = 'Helsinki';  Lon =  24.94; Lat = 60.17 },
+    @{ Name = 'Dubai';     Lon =  55.27; Lat = 25.20 }
+)
+
+function Get-GeoDistanceKm([double]$Lon1, [double]$Lat1, [double]$Lon2, [double]$Lat2) {
+    $r = 6371.0
+    $d2r = [Math]::PI / 180.0
+    $dLat = ($Lat2 - $Lat1) * $d2r
+    $dLon = ($Lon2 - $Lon1) * $d2r
+    $a = [Math]::Pow([Math]::Sin($dLat / 2), 2) + [Math]::Cos($Lat1 * $d2r) * [Math]::Cos($Lat2 * $d2r) * [Math]::Pow([Math]::Sin($dLon / 2), 2)
+    return 2 * $r * [Math]::Asin([Math]::Min(1.0, [Math]::Sqrt($a)))
+}
+
 function Read-SdrPops([string]$Json) {
     Add-Type -AssemblyName System.Web.Extensions
     $ser = New-Object System.Web.Script.Serialization.JavaScriptSerializer
@@ -1135,6 +1452,17 @@ function Read-SdrPops([string]$Json) {
             $b = [double]$geo[1]
             if ([Math]::Abs($b) -gt 90 -and [Math]::Abs($a) -le 90) { $t = $a; $a = $b; $b = $t }
             if ([Math]::Abs($a) -le 180 -and [Math]::Abs($b) -le 90) { $lon = $a; $lat = $b }
+        }
+
+        foreach ($c in $script:CityFix) {
+            if ($desc -match ('\b' + $c.Name + '\b')) {
+                if ($null -eq $lon -or (Get-GeoDistanceKm $lon $lat $c.Lon $c.Lat) -gt 1500) {
+                    Write-Log "Region $id ($desc): position ($lon, $lat) is far from $($c.Name); using the city position." 'Debug'
+                    $lon = $c.Lon
+                    $lat = $c.Lat
+                }
+                break
+            }
         }
 
         [void]$list.Add([pscustomobject]@{
@@ -2664,7 +2992,8 @@ function Show-SettingsDialog {
     $dlg.MaximizeBox = $false
     $dlg.StartPosition = 'CenterScreen'
     $dlg.Icon = $form.Icon
-    $dlg.ClientSize = New-Object System.Drawing.Size(390, 354)
+    $ys = if ($script:AmdAvailable) { 28 } else { 0 }   # extra row for the AMD option
+    $dlg.ClientSize = New-Object System.Drawing.Size(390, (354 + $ys))
 
     $chkStartup = New-Object System.Windows.Forms.CheckBox
     $chkStartup.Text = 'Launch at Startup'
@@ -2690,10 +3019,21 @@ function Show-SettingsDialog {
     $btnUpdate.Size = New-Object System.Drawing.Size(160, 28)
     $btnUpdate.Location = New-Object System.Drawing.Point(16, 104)
 
+    # Only shown when a DEDICATED AMD GPU was found (integrated AMD graphics get no option)
+    $chkAmd = $null
+    if ($script:AmdAvailable) {
+        $chkAmd = New-Object System.Windows.Forms.CheckBox
+        $chkAmd.Text = "Apply the vibrance level as Saturation on $($script:AmdGpuName)"
+        $chkAmd.AutoSize = $false
+        $chkAmd.Size = New-Object System.Drawing.Size(358, 22)
+        $chkAmd.Location = New-Object System.Drawing.Point(16, 140)
+        $chkAmd.Checked = [bool]$script:Config.AmdEnabled
+    }
+
     $btnFolder = New-Object System.Windows.Forms.Button
     $btnFolder.Text = 'Open config and logs folder'
     $btnFolder.Size = New-Object System.Drawing.Size(200, 28)
-    $btnFolder.Location = New-Object System.Drawing.Point(16, 276)
+    $btnFolder.Location = New-Object System.Drawing.Point(16, (276 + $ys))
 
     $lblVer = New-Object System.Windows.Forms.Label
     $lblVer.Text = "Installed version: $($script:AppVersion)"
@@ -2708,13 +3048,13 @@ function Show-SettingsDialog {
     $lblLog.AutoSize = $false
     $lblLog.TextAlign = 'MiddleLeft'
     $lblLog.Size = New-Object System.Drawing.Size(60, 24)
-    $lblLog.Location = New-Object System.Drawing.Point(16, 152)
+    $lblLog.Location = New-Object System.Drawing.Point(16, (152 + $ys))
 
     $cmbLog = New-Object System.Windows.Forms.ComboBox
     $cmbLog.DropDownStyle = 'DropDownList'
     [void]$cmbLog.Items.AddRange(@('Disabled', 'Info', 'Debug'))
     $cmbLog.Size = New-Object System.Drawing.Size(120, 24)
-    $cmbLog.Location = New-Object System.Drawing.Point(80, 152)
+    $cmbLog.Location = New-Object System.Drawing.Point(80, (152 + $ys))
     $idx = $cmbLog.Items.IndexOf([string]$script:Config.LogLevel)
     $cmbLog.SelectedIndex = $(if ($idx -ge 0) { $idx } else { 1 })
 
@@ -2723,19 +3063,19 @@ function Show-SettingsDialog {
     $lblLogHelp.ForeColor = [System.Drawing.SystemColors]::GrayText
     $lblLogHelp.AutoSize = $false
     $lblLogHelp.Size = New-Object System.Drawing.Size(358, 76)
-    $lblLogHelp.Location = New-Object System.Drawing.Point(16, 184)
+    $lblLogHelp.Location = New-Object System.Drawing.Point(16, (184 + $ys))
 
     $sep = New-Object System.Windows.Forms.Label
     $sep.BorderStyle = 'Fixed3D'
     $sep.AutoSize = $false
     $sep.Size = New-Object System.Drawing.Size(358, 2)
-    $sep.Location = New-Object System.Drawing.Point(16, 310)
+    $sep.Location = New-Object System.Drawing.Point(16, (310 + $ys))
 
     # Deliberately small and plain so it is not clicked by accident
     $btnUninstall = New-Object System.Windows.Forms.Button
     $btnUninstall.Text = 'Uninstall...'
     $btnUninstall.Size = New-Object System.Drawing.Size(76, 22)
-    $btnUninstall.Location = New-Object System.Drawing.Point(16, 322)
+    $btnUninstall.Location = New-Object System.Drawing.Point(16, (322 + $ys))
     $btnUninstall.FlatStyle = 'Flat'
     $btnUninstall.Font = New-Object System.Drawing.Font($dlg.Font.FontFamily, 7.5)
     $btnUninstall.ForeColor = [System.Drawing.SystemColors]::GrayText
@@ -2743,11 +3083,25 @@ function Show-SettingsDialog {
     $btnClose = New-Object System.Windows.Forms.Button
     $btnClose.Text = 'Close'
     $btnClose.Size = New-Object System.Drawing.Size(90, 28)
-    $btnClose.Location = New-Object System.Drawing.Point(284, 318)
+    $btnClose.Location = New-Object System.Drawing.Point(284, (318 + $ys))
     $btnClose.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
     $dlg.CancelButton = $btnClose
 
+    if ($chkAmd) {
+        $chkAmd.Add_Click({
+            $script:Config.AmdEnabled = $chkAmd.Checked
+            Save-Config
+            Write-Log "Setting changed: AMD saturation control = $($chkAmd.Checked)"
+            try {
+                if ($script:Active -and $null -ne $script:AppliedLevel) {
+                    if ($chkAmd.Checked) { Write-Log ([AmdVibrance]::Apply([int]$script:AppliedLevel, $false)) }
+                    else { Write-Log ([AmdVibrance]::Apply(0, $true)) }
+                }
+            } catch { Write-Log "AMD toggle failed: $($_.Exception.Message)" }
+        })
+    }
     $dlg.Controls.AddRange(@($chkStartup, $chkAuto, $chkAutoInst, $btnUpdate, $lblVer, $lblLog, $cmbLog, $lblLogHelp, $btnFolder, $sep, $btnUninstall, $btnClose))
+    if ($chkAmd) { $dlg.Controls.Add($chkAmd) }
 
     $chkStartup.Add_Click({
         try { Set-Startup $chkStartup.Checked }
